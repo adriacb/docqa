@@ -94,9 +94,9 @@ export interface HeatmapData {
 
 export type ChatSSEEvent =
   | { type: "text"; content: string }
-  | { type: "tool_call"; tool: string; args: Record<string, unknown> }
-  | { type: "tool_result"; content: string }
-  | { type: "done"; history: string }
+  | { type: "tool_call"; tool: string; args: Record<string, unknown>; call_id?: string }
+  | { type: "tool_result"; content: string; call_id?: string; elapsed_s?: number }
+  | { type: "done"; history: string; total_s?: number }
   | { type: "error"; detail: string; traceback?: string };
 
 export interface ChatParams {

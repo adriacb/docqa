@@ -37,9 +37,11 @@ interface ParsedResult {
 interface ToolCall {
   tool: string;
   args: Record<string, unknown>;
+  call_id?: string;
   status: ToolCallStatus;
   rawResult?: string;
   results?: ParsedResult[];
+  elapsed_s?: number;
 }
 
 interface Message {
@@ -47,6 +49,7 @@ interface Message {
   content: string;
   toolCalls: ToolCall[];
   done: boolean;
+  total_s?: number;
   error?: { detail: string; traceback?: string };
 }
 
@@ -226,8 +229,11 @@ function ToolCallTrace({
         </div>
 
         {tc.status === "done" && (
-          <span className="text-[11px] text-zinc-600 flex-shrink-0">
-            {tc.results?.length ?? 0} doc{tc.results?.length !== 1 ? "s" : ""}
+          <span className="text-[11px] text-zinc-600 flex-shrink-0 flex items-center gap-1.5">
+            <span>{tc.results?.length ?? 0} doc{tc.results?.length !== 1 ? "s" : ""}</span>
+            {tc.elapsed_s !== undefined && (
+              <span className="text-zinc-700">{tc.elapsed_s}s</span>
+            )}
           </span>
         )}
 
@@ -407,7 +413,7 @@ export default function ChatPage() {
         const last = msgs[msgs.length - 1];
         msgs[msgs.length - 1] = {
           ...last,
-          toolCalls: [...last.toolCalls, { tool: event.tool, args: event.args, status: "running" }],
+          toolCalls: [...last.toolCalls, { tool: event.tool, args: event.args, call_id: event.call_id, status: "running" }],
         };
         return msgs;
       });
@@ -417,8 +423,15 @@ export default function ChatPage() {
         const msgs = [...prev];
         const last = msgs[msgs.length - 1];
         const tcs = [...last.toolCalls];
-        if (tcs.length > 0) {
-          tcs[tcs.length - 1] = { ...tcs[tcs.length - 1], status: "done", rawResult: event.content, results: parsed };
+        // match by call_id if available, otherwise update last running
+        let idx = tcs.length - 1;
+        if (event.call_id) {
+          for (let i = tcs.length - 1; i >= 0; i--) {
+            if (tcs[i].call_id === event.call_id) { idx = i; break; }
+          }
+        }
+        if (idx >= 0) {
+          tcs[idx] = { ...tcs[idx], status: "done", rawResult: event.content, results: parsed, elapsed_s: event.elapsed_s };
         }
         msgs[msgs.length - 1] = { ...last, toolCalls: tcs };
         return msgs;
@@ -427,7 +440,7 @@ export default function ChatPage() {
       setHistoryJson(event.history);
       setMessages((prev) => {
         const msgs = [...prev];
-        msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], done: true };
+        msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], done: true, total_s: event.total_s };
         return msgs;
       });
     } else if (event.type === "error") {
@@ -560,6 +573,11 @@ export default function ChatPage() {
                         )}
                         {!msg.done && (
                           <span className="inline-block w-1.5 h-4 bg-blue-400 ml-0.5 animate-pulse rounded-sm align-middle" />
+                        )}
+                        {msg.done && msg.total_s !== undefined && (
+                          <p className="mt-2 text-[11px] text-zinc-600 text-right">
+                            {msg.total_s}s
+                          </p>
                         )}
                       </div>
                     )}

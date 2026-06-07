@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import traceback
 from dataclasses import dataclass
 from typing import Any
@@ -170,6 +171,9 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
 
         try:
             run_result = None
+            t_start = time.perf_counter()
+            tool_call_times: dict[str, float] = {}  # tool_call_id → start time
+
             async with agent.run_stream_events(
                 body.message,
                 message_history=history,
@@ -180,7 +184,6 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
                         run_result = event.result
 
                     elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                        # First chunk of a text part — emit only if non-empty
                         if event.part.content:
                             yield _sse({"type": "text", "content": event.part.content})
 
@@ -189,28 +192,44 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
                             yield _sse({"type": "text", "content": event.delta.content_delta})
 
                     elif isinstance(event, FunctionToolCallEvent):
+                        call_id = event.part.tool_call_id
+                        tool_call_times[call_id] = time.perf_counter()
                         args = event.part.args
                         if isinstance(args, str):
                             try:
                                 args = json.loads(args)
                             except Exception:
                                 args = {"query": args}
-                        yield _sse({"type": "tool_call", "tool": event.part.tool_name, "args": args})
+                        yield _sse({
+                            "type": "tool_call",
+                            "tool": event.part.tool_name,
+                            "args": args,
+                            "call_id": call_id,
+                        })
 
                     elif isinstance(event, FunctionToolResultEvent):
+                        call_id = event.tool_call_id  # vía event.part.tool_call_id
+                        elapsed = time.perf_counter() - tool_call_times.get(call_id, t_start)
                         content = event.result.content
                         if not isinstance(content, str):
                             content = str(content)
-                        yield _sse({"type": "tool_result", "content": content})
+                        yield _sse({
+                            "type": "tool_result",
+                            "content": content,
+                            "call_id": call_id,
+                            "elapsed_s": round(elapsed, 2),
+                        })
 
+            total_s = round(time.perf_counter() - t_start, 2)
             if run_result is not None:
                 new_messages = run_result.all_messages()
                 yield _sse({
                     "type": "done",
                     "history": ModelMessagesTypeAdapter.dump_json(new_messages).decode(),
+                    "total_s": total_s,
                 })
             else:
-                yield _sse({"type": "done", "history": "[]"})
+                yield _sse({"type": "done", "history": "[]", "total_s": total_s})
 
         except Exception as exc:
             tb = traceback.format_exc()
