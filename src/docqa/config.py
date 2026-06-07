@@ -1,0 +1,39 @@
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+_POPPLER_PATH = r"C:\poppler-bin\poppler-25.12.0\Library\bin"
+if os.path.exists(_POPPLER_PATH):
+    os.environ["PATH"] += os.pathsep + _POPPLER_PATH
+
+
+@dataclass(frozen=True)
+class Settings:
+    hf_token: str = field(default_factory=lambda: os.getenv("HF_TOKEN", ""))
+    anthropic_api_key: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
+    gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
+    model_name: str = "vidore/colqwen2-v1.0"
+    embedding_dim: int = 128
+    batch_size: int = 4
+
+    qdrant_path: str = "./qdrant_banco_prod"
+    collection_name: str = "contratos_bancarios"
+
+    postgres_dsn: str = field(
+        default_factory=lambda: os.getenv(
+            "POSTGRES_DSN",
+            "postgresql://postgres:docqa@localhost:5432/docqa",
+        )
+    )
+
+    docs_path: str = field(default_factory=lambda: os.getenv("DOCS_PATH", ""))
+
+    argus_model_name: str = "DataScience-UIBK/Argus-Colqwen3.5-4b-v0"
+    argus_batch_size: int = 2  # conservador: Argus-4B ocupa ~9.4 GB bf16
+
+
+settings = Settings()

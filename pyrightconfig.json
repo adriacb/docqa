@@ -1,0 +1,7 @@
+{
+  "include": ["src", "playground"],
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.13",
+  "extraPaths": ["src", ".venv/Lib/site-packages"]
+}

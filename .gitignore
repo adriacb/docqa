@@ -1,0 +1,30 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets
+.env
+
+# Streamlit
+.streamlit/
+streamlit_debug.log
+
+# IDE
+.vscode/
+
+# Data / artefactos locales
+qdrant_banco_prod/
+rag_vis_*.npy
+rag_vis_*.txt
+rag_vis_*.joblib
+docs/
+
+# Python version pin (local)
+.python-version
