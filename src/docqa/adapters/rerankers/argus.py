@@ -131,13 +131,16 @@ class ArgusReranker(Reranker):
 
     def _embed_query(self, query: str) -> torch.Tensor:
         inputs = self._processor.process_queries([query])
-        # mm_token_type_ids se MANTIENE: Qwen3.5VL lo necesita para distinguir
-        # tokens de texto (=0) de imagen (=1) en el cálculo de RoPE.
-        # Droppearlo colapsa la atención a seq_len=0 en la segunda llamada.
         _DROP = {"pixel_values", "image_grid_thw", "pixel_values_videos", "video_grid_thw"}
         text_inputs = {k: v.to(self._model.device) for k, v in inputs.items() if k not in _DROP}
+
+        # rope_deltas persiste de _embed_pages (imágenes). Si está activo, compute_3d_position_ids
+        # aplica los deltas de imagen a la query de texto y produce position_ids incorrectos,
+        # lo que colapsa cos a seq_len=0 en apply_rotary_pos_emb.
+        self._model.rope_deltas = None
+
         with torch.no_grad():
-            out = self._model(**text_inputs, use_cache=False)
+            out = self._model(**text_inputs)
         emb = self._extract_tensor(out)  # [1, num_tokens, dim]
         return emb[0].cpu().float()
 
