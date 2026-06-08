@@ -4,8 +4,7 @@ Endpoints de gestión de documentos: ingesta, listado, imagen de página, borrad
 from __future__ import annotations
 
 import io
-import os
-import stat
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, UploadFile, status
@@ -229,13 +228,22 @@ async def upload_documents(
         if not upload.filename or not upload.filename.lower().endswith(".pdf"):
             raise HTTPException(status_code=422, detail=f"'{upload.filename}' no es un PDF.")
         content = await upload.read()
-        doc_id = Path(upload.filename).stem
-        dest = docs_path / upload.filename
-        # En Windows, PDFs copiados/descargados pueden tener el atributo read-only.
-        # Lo quitamos antes de escribir para evitar PermissionError.
-        if dest.exists():
-            dest.chmod(stat.S_IWRITE | stat.S_IREAD)
-        dest.write_bytes(content)
+        filename = Path(upload.filename).name  # strip any accidental path prefix
+        doc_id = Path(filename).stem
+        dest = docs_path / filename
+        # Retry con backoff: en Windows, Defender u otros procesos pueden tener
+        # el fichero abierto brevemente justo después de escribirlo.
+        for attempt in range(4):
+            try:
+                dest.write_bytes(content)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"No se puede escribir '{filename}': fichero en uso por otro proceso.",
+                    )
+                time.sleep(0.3 * (attempt + 1))
         upload_files.append((content, upload.filename, doc_id))
         saved_paths.append((str(dest), doc_id))
 
