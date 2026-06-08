@@ -168,10 +168,13 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
             for i, r in enumerate(display, 1):
                 secciones = r.metadata.get("secciones", [])
                 sec = secciones[-1] if secciones else ""
+                # Formato compatible con el parser del frontend:
+                # "[N] filename (pág. X, score=Y.YYY)"
                 header = (
-                    f"[{i}] {r.filename} — pág. {r.page_num} (score={r.score:.3f})"
-                    + (f" | Sección: {sec}" if sec else "")
+                    f"[{i}] {r.filename} (pág. {r.page_num}, score={r.score:.3f})"
                 )
+                if sec:
+                    header += f"\n    Sección: {sec}"
 
                 # Extraer texto nativo con PyMuPDF (rápido, sin OCR)
                 page_text = ""
