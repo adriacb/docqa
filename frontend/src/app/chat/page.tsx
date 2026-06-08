@@ -32,6 +32,7 @@ interface ParsedResult {
   docId: string;
   score: number;
   section?: string;
+  snippet?: string;   // primeras líneas del texto extraído por PyMuPDF
 }
 
 interface ToolCall {
@@ -65,26 +66,43 @@ interface PinnedPage {
 // ------------------------------------------------------------------ //
 
 function parseResults(raw: string): ParsedResult[] {
-  const lines = raw.split("\n");
+  // Dividir por bloques separados por "---"
+  const blocks = raw.split(/\n---\n/);
   const results: ParsedResult[] = [];
-  let current: Partial<ParsedResult> | null = null;
 
-  for (const line of lines) {
-    const m = line.match(/^\[(\d+)\] (.+?) \(pág\. (\d+), score=([\d.]+)\)/);
-    if (m) {
-      if (current?.filename) results.push(current as ParsedResult);
-      current = {
-        index: parseInt(m[1]),
-        filename: m[2].trim(),
-        pageNum: parseInt(m[3]),
-        score: parseFloat(m[4]),
-        docId: m[2].trim().replace(/\.pdf$/i, ""),
-      };
-    } else if (line.startsWith("    Sección:") && current) {
-      current.section = line.replace("    Sección:", "").trim();
+  for (const block of blocks) {
+    const lines = block.trim().split("\n");
+    if (!lines.length) continue;
+
+    const m = lines[0].match(/^\[(\d+)\] (.+?) \(pág\. (\d+), score=([\d.]+)\)/);
+    if (!m) continue;
+
+    const result: Partial<ParsedResult> = {
+      index: parseInt(m[1]),
+      filename: m[2].trim(),
+      pageNum: parseInt(m[3]),
+      score: parseFloat(m[4]),
+      docId: m[2].trim().replace(/\.pdf$/i, ""),
+    };
+
+    // Líneas del header (sección, etc.) vs líneas de texto de la página
+    const textLines: string[] = [];
+    for (const line of lines.slice(1)) {
+      if (line.startsWith("    Sección:")) {
+        result.section = line.replace("    Sección:", "").trim();
+      } else if (line.trim()) {
+        textLines.push(line.trim());
+      }
     }
+
+    // Snippet: primeras ~200 chars del texto extraído
+    if (textLines.length) {
+      const joined = textLines.join(" ");
+      result.snippet = joined.length > 220 ? joined.slice(0, 220) + "…" : joined;
+    }
+
+    results.push(result as ParsedResult);
   }
-  if (current?.filename) results.push(current as ParsedResult);
   return results;
 }
 
@@ -252,28 +270,35 @@ function ToolCallTrace({
               {tc.results.map((r) => (
                 <li
                   key={`${r.docId}-${r.pageNum}`}
-                  className="flex items-center gap-2.5 px-3 py-2 hover:bg-zinc-900/50 transition-colors group"
+                  className="flex flex-col gap-1 px-3 py-2 hover:bg-zinc-900/50 transition-colors group"
                 >
-                  <FileText size={11} className="text-zinc-600 flex-shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <span className="text-zinc-300 text-xs font-medium truncate block">
-                      {r.filename}
-                    </span>
-                    <span className="text-zinc-600 text-[11px]">
-                      pág. {r.pageNum}
-                      {r.section && (
-                        <> · <span className="text-zinc-500">{r.section}</span></>
-                      )}
-                    </span>
+                  <div className="flex items-center gap-2.5">
+                    <FileText size={11} className="text-zinc-600 flex-shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <span className="text-zinc-300 text-xs font-medium truncate block">
+                        {r.filename}
+                      </span>
+                      <span className="text-zinc-600 text-[11px]">
+                        pág. {r.pageNum}
+                        {r.section && (
+                          <> · <span className="text-zinc-500">{r.section}</span></>
+                        )}
+                      </span>
+                    </div>
+                    <ScorePill score={r.score} />
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onPin(r, searchQuery); }}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 flex-shrink-0"
+                    >
+                      <Eye size={11} />
+                      ver
+                    </button>
                   </div>
-                  <ScorePill score={r.score} />
-                  <button
-                    onClick={(e) => { e.stopPropagation(); onPin(r, searchQuery); }}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 flex-shrink-0"
-                  >
-                    <Eye size={11} />
-                    ver
-                  </button>
+                  {r.snippet && (
+                    <p className="text-[11px] text-zinc-600 leading-relaxed pl-[19px] line-clamp-2">
+                      {r.snippet}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
