@@ -130,7 +130,9 @@ class SearchPipeline:
             with self._gpu_lock:
                 return self._reranker.rerank(semantic_query, expanded, k)
 
-        return expanded
+        # Sin reranker: ordenar por score desc y truncar a k
+        expanded.sort(key=lambda r: r.score, reverse=True)
+        return expanded[:k]
 
     def _translate_query(self, raw_query: str) -> tuple[str, str | None]:
         """
