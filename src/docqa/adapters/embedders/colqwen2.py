@@ -99,6 +99,12 @@ class ColQwen2Embedder(EmbeddingModel):
                        for k, v in inputs.items()
                        if k not in _DROP_KEYS}
 
+        # rope_deltas persiste de embed_pages (imágenes). Si no se resetea,
+        # compute_rope_position_ids aplica los deltas de imagen a la query de texto
+        # y produce hidden_states con dim=0 → RuntimeError (27x0 @ 1536x1536).
+        # Mismo patrón que el bug de Argus con Qwen3.5VL.
+        self._model.rope_deltas = None
+
         with torch.no_grad():
             embedding = self._model(**text_inputs)  # [1, num_tokens, dim]
         return embedding[0].cpu().float().numpy().tolist()
