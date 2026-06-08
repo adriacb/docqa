@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.job_store = JobStore()
     app.state.model_name = settings.model_name
+    app.state.docs_path = Path(settings.docs_path)
 
     yield
 

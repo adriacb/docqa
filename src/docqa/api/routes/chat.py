@@ -143,15 +143,20 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
 
         k = body.k
         use_reranker = body.use_reranker
+        docs_path = request.app.state.docs_path  # pathlib.Path al directorio de PDFs
 
         @agent.tool_plain(retries=1)
         async def search_documents(query: str, k: int = k) -> str:  # type: ignore[misc]
             """Busca en los documentos ingestados usando búsqueda semántica.
+            Devuelve el texto completo de cada página relevante para que puedas
+            responder con el contenido real del documento.
 
             Args:
                 query: Consulta en lenguaje natural.
                 k: Número máximo de resultados (1-10).
             """
+            import fitz  # pymupdf — extracción de texto nativa
+
             fetch_k = max(k, 10) if use_reranker else k
             results = await pipeline.execute(query, fetch_k)
             display = results[:k]
@@ -159,15 +164,32 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
             if not display:
                 return "No se encontraron resultados relevantes para esa búsqueda."
 
-            lines = []
+            blocks = []
             for i, r in enumerate(display, 1):
                 secciones = r.metadata.get("secciones", [])
                 sec = secciones[-1] if secciones else ""
-                lines.append(
-                    f"[{i}] {r.filename} (pág. {r.page_num}, score={r.score:.3f})"
-                    + (f"\n    Sección: {sec}" if sec else "")
+                header = (
+                    f"[{i}] {r.filename} — pág. {r.page_num} (score={r.score:.3f})"
+                    + (f" | Sección: {sec}" if sec else "")
                 )
-            return "\n".join(lines)
+
+                # Extraer texto nativo con PyMuPDF (rápido, sin OCR)
+                page_text = ""
+                try:
+                    pdf_path = docs_path / r.filename
+                    with fitz.open(str(pdf_path)) as doc:
+                        page_text = doc[r.page_num - 1].get_text("text").strip()
+                except Exception as exc:
+                    logger.warning(
+                        "No se pudo extraer texto de %s pág %s: %s",
+                        r.filename, r.page_num, exc,
+                    )
+
+                blocks.append(
+                    header + "\n" + (page_text if page_text else "[Sin texto extraíble en esta página]")
+                )
+
+            return "\n\n---\n\n".join(blocks)
 
         try:
             run_result = None

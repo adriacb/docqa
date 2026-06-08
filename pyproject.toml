@@ -29,6 +29,7 @@ dependencies = [
     "pydantic-ai[google]>=1.93.0",
     "psycopg[binary]>=3.1",
     "pgvector>=0.4",
+    "pymupdf>=1.27.2.3",
 ]
 
 [[tool.uv.index]]
