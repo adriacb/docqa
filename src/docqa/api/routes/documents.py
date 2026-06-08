@@ -4,6 +4,8 @@ Endpoints de gestión de documentos: ingesta, listado, imagen de página, borrad
 from __future__ import annotations
 
 import io
+import os
+import stat
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, UploadFile, status
@@ -229,6 +231,10 @@ async def upload_documents(
         content = await upload.read()
         doc_id = Path(upload.filename).stem
         dest = docs_path / upload.filename
+        # En Windows, PDFs copiados/descargados pueden tener el atributo read-only.
+        # Lo quitamos antes de escribir para evitar PermissionError.
+        if dest.exists():
+            dest.chmod(stat.S_IWRITE | stat.S_IREAD)
         dest.write_bytes(content)
         upload_files.append((content, upload.filename, doc_id))
         saved_paths.append((str(dest), doc_id))
