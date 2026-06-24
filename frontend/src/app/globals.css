@@ -1,26 +1,99 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* ------------------------------------------------------------------ */
+/*  DocQA design system — "lab" dark theme                            */
+/*  Tailwind v4: tokens defined here generate utilities (bg-*, text-*) */
+/* ------------------------------------------------------------------ */
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+@theme {
+  /* surfaces */
+  --color-bg: #0a0b0e;
+  --color-surface: #121319;
+  --color-surface-2: #181a22;
+  --color-surface-3: #1f222c;
+
+  /* borders */
+  --color-line: #262932;
+  --color-line-strong: #353945;
+
+  /* text */
+  --color-fg: #e8e9ee;
+  --color-muted: #9aa0ad;
+  --color-faint: #6a6f7d;
+
+  /* brand accent (indigo → violet) */
+  --color-accent: #7c6cff;
+  --color-accent-hi: #9a8dff;
+  --color-accent-lo: #5a49d6;
+  --color-accent-soft: #1a1830;
+
+  /* semantic */
+  --color-ok: #34d399;
+  --color-ok-soft: #0c2a22;
+  --color-warn: #fbbf24;
+  --color-danger: #f87171;
+  --color-danger-soft: #2a1416;
+  --color-info: #38bdf8;
+
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+
+  --radius-xl: 0.9rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html,
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+/* thin custom scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-faint);
+}
+
+/* subtle radial glow used on shells */
+.bg-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.035) 1px,
+    transparent 0
+  );
+  background-size: 22px 22px;
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
   }
 }
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.05),
+    transparent
+  );
+  animation: shimmer 1.4s infinite;
 }

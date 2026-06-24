@@ -139,3 +139,84 @@ export async function fetchHeatmap(docId: string, pageNum: number, q: string): P
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+
+// ------------------------------------------------------------------ //
+// Stats                                                                //
+// ------------------------------------------------------------------ //
+
+export interface GpuStats {
+  available: boolean;
+  name?: string | null;
+  vram_used_mb?: number | null;
+  vram_total_mb?: number | null;
+  vram_reserved_mb?: number | null;
+}
+
+export interface Stats {
+  doc_count: number;
+  page_count: number;
+  section_count: number;
+  embedder: string;
+  reranker: string;
+  gpu: GpuStats;
+}
+
+export async function getStats(): Promise<Stats> {
+  const res = await fetch(`${BASE}/stats`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+// ------------------------------------------------------------------ //
+// Experiments (Playground A/B + Benchmark)                            //
+// ------------------------------------------------------------------ //
+
+export interface ExperimentConfig {
+  label: string;
+  use_reranker: boolean;
+  use_router: boolean;
+  use_context_exp: boolean;
+}
+
+export interface ExperimentRunResult {
+  label: string;
+  config: ExperimentConfig;
+  results: SearchResult[];
+  timings: Record<string, number>;
+  elapsed_ms: number;
+  error?: string | null;
+}
+
+export interface ExperimentResponse {
+  query: string;
+  k: number;
+  runs: ExperimentRunResult[];
+}
+
+export async function runExperiment(params: {
+  query: string;
+  configs: ExperimentConfig[];
+  k?: number;
+  oversample?: number;
+}): Promise<ExperimentResponse> {
+  const res = await fetch(`${BASE}/experiments/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: params.query,
+      configs: params.configs,
+      k: params.k ?? 5,
+      oversample: params.oversample ?? 15,
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export const PRESET_CONFIGS: ExperimentConfig[] = [
+  { label: "ColQwen2 baseline", use_reranker: false, use_router: false, use_context_exp: false },
+  { label: "+ Context Expansion", use_reranker: false, use_router: false, use_context_exp: true },
+  { label: "+ Router", use_reranker: false, use_router: true, use_context_exp: true },
+  { label: "+ Argus reranker", use_reranker: true, use_router: false, use_context_exp: true },
+  { label: "Full pipeline", use_reranker: true, use_router: true, use_context_exp: true },
+];

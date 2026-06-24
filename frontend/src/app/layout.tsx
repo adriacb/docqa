@@ -1,21 +1,22 @@
 import type { Metadata } from "next";
-import { Geist } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import Nav from "@/components/Nav";
+import Sidebar from "@/components/Sidebar";
 
 const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "DocQA",
-  description: "Multimodal RAG — búsqueda semántica sobre documentos",
+  title: "DocQA — Multimodal RAG lab",
+  description: "Búsqueda semántica, chat y benchmarking sobre documentos",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es">
-      <body className={`${geist.variable} font-sans bg-zinc-950 text-zinc-100 min-h-screen antialiased`}>
-        <Nav />
-        <main className="mx-auto max-w-7xl px-4 py-8">{children}</main>
+      <body className={`${geist.variable} ${geistMono.variable} font-sans antialiased h-screen flex overflow-hidden`}>
+        <Sidebar />
+        <main className="flex-1 min-w-0 h-screen overflow-hidden">{children}</main>
       </body>
     </html>
   );

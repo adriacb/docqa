@@ -2,7 +2,8 @@
 
 import { useState, useEffect } from "react";
 import { listDocuments, deleteDocument, type Document } from "@/lib/api";
-import { Trash2, RefreshCw, FileText } from "lucide-react";
+import { Trash2, RefreshCw, FileText, BookOpen } from "lucide-react";
+import { Page, PageHeader, Card, Button, EmptyState, ErrorBanner } from "@/components/ui";
 
 export default function DocumentsPage() {
   const [docs, setDocs] = useState<Document[]>([]);
@@ -22,7 +23,9 @@ export default function DocumentsPage() {
     }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
 
   async function handleDelete(docId: string) {
     if (!confirm(`¿Eliminar "${docId}" del índice?`)) return;
@@ -37,53 +40,59 @@ export default function DocumentsPage() {
     }
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Documentos ingestados</h1>
-        <button
-          onClick={load}
-          disabled={loading}
-          className="flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-100 transition-colors"
-        >
-          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-          Actualizar
-        </button>
-      </div>
+  const totalPages = docs.reduce((a, d) => a + d.page_count, 0);
 
-      {error && (
-        <div className="bg-red-950 border border-red-800 text-red-300 rounded-lg p-3 text-sm">{error}</div>
-      )}
+  return (
+    <Page>
+      <PageHeader
+        icon={BookOpen}
+        title="Documentos"
+        subtitle={`${docs.length} documentos · ${totalPages} páginas indexadas`}
+        actions={
+          <Button variant="ghost" size="sm" onClick={load} loading={loading}>
+            {!loading && <RefreshCw size={14} />} Actualizar
+          </Button>
+        }
+      />
+
+      {error && <ErrorBanner message={error} />}
 
       {loading ? (
-        <div className="text-zinc-500 text-sm">Cargando…</div>
+        <div className="space-y-2">
+          {[...Array(3)].map((_, i) => (
+            <div key={i} className="h-14 rounded-xl bg-surface border border-line shimmer" />
+          ))}
+        </div>
       ) : docs.length === 0 ? (
-        <div className="text-zinc-500 text-sm">No hay documentos ingestados.</div>
+        <EmptyState icon={FileText} title="No hay documentos ingestados" hint="Súbelos desde la pestaña Ingesta" />
       ) : (
         <div className="space-y-2">
-          <p className="text-zinc-500 text-xs">{docs.length} documento(s)</p>
           {docs.map((doc) => (
-            <div
+            <Card
               key={doc.doc_id}
-              className="flex items-center gap-3 bg-zinc-900 border border-zinc-800 rounded-lg px-4 py-3"
+              className="flex items-center gap-3 px-4 py-3 hover:border-line-strong transition-colors group"
             >
-              <FileText size={18} className="text-zinc-500 flex-shrink-0" />
+              <div className="rounded-lg bg-surface-2 border border-line p-2 text-faint flex-shrink-0">
+                <FileText size={16} />
+              </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm text-zinc-200 truncate">{doc.filename}</p>
-                <p className="text-xs text-zinc-500">{doc.page_count} páginas · {doc.doc_id}</p>
+                <p className="text-sm text-fg truncate">{doc.filename}</p>
+                <p className="text-xs text-faint">
+                  {doc.page_count} páginas · <span className="font-mono">{doc.doc_id}</span>
+                </p>
               </div>
               <button
                 onClick={() => handleDelete(doc.doc_id)}
                 disabled={deleting === doc.doc_id}
-                className="text-zinc-600 hover:text-red-400 transition-colors disabled:opacity-40"
+                className="text-faint hover:text-danger transition-colors disabled:opacity-40 opacity-0 group-hover:opacity-100"
                 title="Eliminar del índice"
               >
                 <Trash2 size={15} />
               </button>
-            </div>
+            </Card>
           ))}
         </div>
       )}
-    </div>
+    </Page>
   );
 }

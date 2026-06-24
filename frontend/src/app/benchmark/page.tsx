@@ -1,208 +1,486 @@
 "use client";
 
-import { useState } from "react";
-import { search, pageImageUrl, type SearchResult } from "@/lib/api";
-import { Play, Loader2, ZoomIn } from "lucide-react";
-import PageLightbox from "@/components/PageLightbox";
+import { useMemo, useState } from "react";
+import {
+  runExperiment,
+  PRESET_CONFIGS,
+  type ExperimentConfig,
+  type ExperimentRunResult,
+  type SearchResult,
+} from "@/lib/api";
+import {
+  useDatasets,
+  useBenchmarkRuns,
+  type SavedBenchmarkRun,
+} from "@/lib/storage";
+import {
+  BarChart3,
+  Play,
+  Save,
+  Trash2,
+  History,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Plus,
+} from "lucide-react";
+import {
+  Page,
+  PageHeader,
+  Card,
+  Button,
+  Slider,
+  Badge,
+  ScorePill,
+  ErrorBanner,
+  EmptyState,
+  cn,
+} from "@/components/ui";
 
-interface Config {
-  label: string;
-  use_reranker: boolean;
-  use_router: boolean;
-  use_context_exp: boolean;
+interface QueryRow {
+  query: string;
+  runs: ExperimentRunResult[];
 }
 
-const PRESETS: Config[] = [
-  { label: "ColQwen2 baseline",      use_reranker: false, use_router: false, use_context_exp: false },
-  { label: "+ Context Expansion",    use_reranker: false, use_router: false, use_context_exp: true  },
-  { label: "+ Router",               use_reranker: false, use_router: true,  use_context_exp: true  },
-  { label: "+ Argus",                use_reranker: true,  use_router: false, use_context_exp: true  },
-  { label: "Full pipeline",          use_reranker: true,  use_router: true,  use_context_exp: true  },
-];
+function pageKey(r: SearchResult) {
+  return `${r.doc_id}::${r.page_num}`;
+}
 
-interface RunResult {
-  config: Config;
-  results: SearchResult[];
-  elapsed: number;
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 && b.size === 0) return 1;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  const union = a.size + b.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+interface ConfigMetrics {
+  label: string;
+  avgLatency: number;
+  avgTopScore: number;
+  avgScore: number;
+  agreement: number; // mean Jaccard vs baseline (config 0)
+  errors: number;
+}
+
+function computeMetrics(rows: QueryRow[], configs: ExperimentConfig[]): ConfigMetrics[] {
+  return configs.map((cfg, ci) => {
+    let latency = 0;
+    let topScore = 0;
+    let scoreSum = 0;
+    let scoreCount = 0;
+    let agreement = 0;
+    let errors = 0;
+    let n = 0;
+
+    for (const row of rows) {
+      const run = row.runs[ci];
+      if (!run) continue;
+      n++;
+      if (run.error) errors++;
+      latency += run.elapsed_ms;
+      if (run.results.length) {
+        topScore += run.results[0].score;
+        for (const r of run.results) {
+          scoreSum += r.score;
+          scoreCount++;
+        }
+      }
+      // agreement vs baseline
+      const base = row.runs[0];
+      if (base) {
+        const setA = new Set(run.results.map(pageKey));
+        const setB = new Set(base.results.map(pageKey));
+        agreement += jaccard(setA, setB);
+      }
+    }
+
+    return {
+      label: cfg.label,
+      avgLatency: n ? latency / n : 0,
+      avgTopScore: n ? topScore / n : 0,
+      avgScore: scoreCount ? scoreSum / scoreCount : 0,
+      agreement: n ? agreement / n : 0,
+      errors,
+    };
+  });
 }
 
 export default function BenchmarkPage() {
-  const [query, setQuery] = useState("");
-  const [topK, setTopK] = useState(3);
-  const [selected, setSelected] = useState<Set<number>>(new Set([0, 1]));
-  const [running, setRunning] = useState(false);
-  const [runResults, setRunResults] = useState<RunResult[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ result: SearchResult; query: string } | null>(null);
+  const { datasets, create, remove: removeDataset } = useDatasets();
+  const { runs: savedRuns, save: saveRun, remove: removeRun } = useBenchmarkRuns();
 
-  function togglePreset(i: number) {
+  const [queriesText, setQueriesText] = useState("");
+  const [k, setK] = useState(4);
+  const [selected, setSelected] = useState<Set<number>>(new Set([0, 3]));
+  const [rows, setRows] = useState<QueryRow[]>([]);
+  const [activeConfigs, setActiveConfigs] = useState<ExperimentConfig[]>([]);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [showHistory, setShowHistory] = useState(false);
+
+  const queries = useMemo(
+    () => queriesText.split("\n").map((q) => q.trim()).filter(Boolean),
+    [queriesText]
+  );
+
+  function toggleConfig(i: number) {
     setSelected((prev) => {
-      const next = new Set(prev);
-      next.has(i) ? next.delete(i) : next.add(i);
-      return next;
+      const n = new Set(prev);
+      n.has(i) ? n.delete(i) : n.add(i);
+      return n;
     });
   }
 
-  async function handleRun() {
-    if (!query.trim() || selected.size === 0) return;
+  function toggleRow(i: number) {
+    setExpanded((prev) => {
+      const n = new Set(prev);
+      n.has(i) ? n.delete(i) : n.add(i);
+      return n;
+    });
+  }
+
+  async function runBenchmark() {
+    if (!queries.length || selected.size === 0) return;
+    const configs = [...selected].sort().map((i) => PRESET_CONFIGS[i]);
     setRunning(true);
     setError(null);
-    setRunResults([]);
+    setRows([]);
+    setActiveConfigs(configs);
+    setProgress({ done: 0, total: queries.length });
+    const collected: QueryRow[] = [];
     try {
-      const results: RunResult[] = [];
-      for (const i of selected) {
-        const cfg = PRESETS[i];
-        const t0 = performance.now();
-        const res = await search({
-          q: query,
-          k: topK,
-          oversample: 15,
-          use_reranker: cfg.use_reranker,
-          use_router: cfg.use_router,
-          use_context_exp: cfg.use_context_exp,
+      for (let i = 0; i < queries.length; i++) {
+        const res = await runExperiment({
+          query: queries[i],
+          configs,
+          k,
+          oversample: Math.max(k * 4, 15),
         });
-        results.push({ config: cfg, results: res.slice(0, topK), elapsed: (performance.now() - t0) / 1000 });
+        collected.push({ query: queries[i], runs: res.runs });
+        setRows([...collected]);
+        setProgress({ done: i + 1, total: queries.length });
       }
-      setRunResults(results);
     } catch (err) {
       setError(String(err));
     } finally {
       setRunning(false);
+      setProgress(null);
     }
   }
 
+  function handleSaveDataset() {
+    const name = prompt("Nombre del dataset:");
+    if (name) create(name, queries);
+  }
+
+  function handleSaveRun() {
+    if (!rows.length) return;
+    const name = prompt("Nombre del run:", `Run ${new Date().toLocaleString()}`);
+    if (!name) return;
+    saveRun({
+      name,
+      k,
+      configs: activeConfigs,
+      queries: rows.map((r) => r.query),
+      matrix: rows,
+    });
+  }
+
+  function loadSavedRun(run: SavedBenchmarkRun) {
+    setRows(run.matrix);
+    setActiveConfigs(run.configs);
+    setQueriesText(run.queries.join("\n"));
+    setK(run.k);
+    setShowHistory(false);
+  }
+
+  const metrics = useMemo(
+    () => (rows.length ? computeMetrics(rows, activeConfigs) : []),
+    [rows, activeConfigs]
+  );
+
+  const bestLatency = Math.min(...metrics.map((m) => m.avgLatency || Infinity));
+  const bestTop = Math.max(...metrics.map((m) => m.avgTopScore));
+
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Benchmark de retrieval</h1>
+    <Page width="wide">
+      <PageHeader
+        icon={BarChart3}
+        title="Benchmark"
+        subtitle="Ejecuta datasets de queries contra varias configuraciones y compara métricas"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setShowHistory((v) => !v)}>
+              <History size={14} /> Historial ({savedRuns.length})
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleSaveRun} disabled={!rows.length}>
+              <Save size={14} /> Guardar run
+            </Button>
+          </>
+        }
+      />
 
-      <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-4">
-        <input
-          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          placeholder="Query de evaluación…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-
-        <div className="flex flex-wrap gap-2">
-          {PRESETS.map((p, i) => (
-            <button
-              key={i}
-              onClick={() => togglePreset(i)}
-              className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
-                selected.has(i)
-                  ? "border-blue-500 bg-blue-900/40 text-blue-300"
-                  : "border-zinc-700 text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-          <label className="flex items-center gap-2 text-xs text-zinc-400 ml-auto">
-            Top-K:
-            <input
-              type="range" min={1} max={10} value={topK}
-              onChange={(e) => setTopK(Number(e.target.value))}
-              className="w-20 accent-blue-500"
-            />
-            {topK}
-          </label>
-        </div>
-
-        <button
-          onClick={handleRun}
-          disabled={running || !query.trim() || selected.size === 0}
-          className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-        >
-          {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-          {running ? "Ejecutando…" : "Ejecutar benchmark"}
-        </button>
-      </div>
-
-      {error && (
-        <div className="bg-red-950 border border-red-800 text-red-300 rounded-lg p-3 text-sm">{error}</div>
+      {/* History dropdown */}
+      {showHistory && (
+        <Card className="p-3 mb-4">
+          {savedRuns.length === 0 ? (
+            <p className="text-sm text-faint">No hay runs guardados todavía.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {savedRuns.map((run) => (
+                <div
+                  key={run.id}
+                  className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-surface-2 group"
+                >
+                  <History size={14} className="text-faint" />
+                  <button onClick={() => loadSavedRun(run)} className="flex-1 text-left min-w-0">
+                    <p className="text-sm text-fg truncate">{run.name}</p>
+                    <p className="text-[11px] text-faint">
+                      {run.queries.length} queries · {run.configs.length} configs ·{" "}
+                      {new Date(run.createdAt).toLocaleDateString()}
+                    </p>
+                  </button>
+                  <button
+                    onClick={() => removeRun(run.id)}
+                    className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 transition"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
       )}
 
-      {runResults.length > 0 && (
-        <>
-          {/* Side-by-side columns */}
-          <div
-            className="grid gap-4"
-            style={{ gridTemplateColumns: `repeat(${runResults.length}, minmax(0, 1fr))` }}
-          >
-            {runResults.map(({ config, results, elapsed }, ci) => (
-              <div key={ci} className="space-y-3">
-                <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3">
-                  <p className="font-semibold text-sm text-zinc-100">{config.label}</p>
-                  <p className="text-xs text-zinc-500 mt-0.5">⏱ {elapsed.toFixed(2)}s</p>
-                </div>
-                {results.map((r, ri) => (
-                  <div key={ri} className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
-                    <div className="relative cursor-pointer group" onClick={() => setLightbox({ result: r, query })}>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={pageImageUrl(r.doc_id, r.page_num)}
-                        alt={`p${r.page_num}`}
-                        className="w-full h-auto group-hover:opacity-80 transition-opacity"
-                        loading="lazy"
-                      />
-                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <div className="bg-black/60 rounded-full p-1.5"><ZoomIn size={14} className="text-white" /></div>
-                      </div>
-                    </div>
-                    <div className="p-2 text-xs space-y-0.5">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">#{ri + 1}</span>
-                        <span className="font-mono text-blue-400">{r.score.toFixed(4)}</span>
-                      </div>
-                      <p className="text-zinc-500 truncate">{r.filename} p.{r.page_num}</p>
-                    </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4 mb-6 items-start">
+        {/* Query editor */}
+        <Card className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <label className="text-sm font-medium text-fg">Queries de evaluación</label>
+            <span className="text-[11px] text-faint">{queries.length} queries</span>
+          </div>
+          <textarea
+            value={queriesText}
+            onChange={(e) => setQueriesText(e.target.value)}
+            placeholder={"Una query por línea…\n¿Qué requisitos se mencionan?\nResume el capítulo 3"}
+            rows={6}
+            className="w-full bg-surface-2 border border-line rounded-lg px-3 py-2 text-sm text-fg placeholder-faint focus:outline-none focus:border-accent/60 resize-y font-mono"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handleSaveDataset} disabled={!queries.length}>
+              <Plus size={13} /> Guardar dataset
+            </Button>
+            <Slider label="Top-K" min={1} max={10} value={k} onChange={setK} />
+          </div>
+        </Card>
+
+        {/* Datasets + configs */}
+        <div className="space-y-4">
+          <Card className="p-4 space-y-2">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1">
+              <Database size={14} className="text-faint" /> Datasets
+            </div>
+            {datasets.length === 0 ? (
+              <p className="text-[11px] text-faint">Guarda tus queries como dataset reutilizable.</p>
+            ) : (
+              <div className="space-y-1">
+                {datasets.map((ds) => (
+                  <div key={ds.id} className="flex items-center gap-2 group">
+                    <button
+                      onClick={() => setQueriesText(ds.queries.join("\n"))}
+                      className="flex-1 text-left text-xs text-muted hover:text-fg truncate"
+                    >
+                      {ds.name}{" "}
+                      <span className="text-faint">({ds.queries.length})</span>
+                    </button>
+                    <button
+                      onClick={() => removeDataset(ds.id)}
+                      className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 transition"
+                    >
+                      <Trash2 size={12} />
+                    </button>
                   </div>
                 ))}
               </div>
-            ))}
-          </div>
+            )}
+          </Card>
 
-          {/* Summary table */}
+          <Card className="p-4 space-y-2">
+            <p className="text-sm font-medium text-fg mb-1">Configuraciones</p>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESET_CONFIGS.map((p, i) => (
+                <button
+                  key={i}
+                  onClick={() => toggleConfig(i)}
+                  className={cn(
+                    "text-[11px] px-2.5 py-1 rounded-full border transition-colors",
+                    selected.has(i)
+                      ? "border-accent/50 bg-accent-soft text-accent-hi"
+                      : "border-line text-muted hover:text-fg"
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </Card>
+
+          <Button
+            onClick={runBenchmark}
+            loading={running}
+            disabled={!queries.length || selected.size === 0}
+            className="w-full"
+          >
+            {!running && <Play size={15} />}
+            {running && progress
+              ? `Ejecutando ${progress.done}/${progress.total}…`
+              : `Ejecutar (${queries.length}×${selected.size})`}
+          </Button>
+        </div>
+      </div>
+
+      {error && <ErrorBanner message={error} />}
+
+      {rows.length === 0 && !running && !error && (
+        <EmptyState
+          icon={BarChart3}
+          title="Sin resultados todavía"
+          hint="Define queries, elige configuraciones y ejecuta el benchmark"
+        />
+      )}
+
+      {/* Metrics summary */}
+      {metrics.length > 0 && (
+        <Card className="overflow-hidden mb-6">
+          <div className="px-4 py-2.5 border-b border-line">
+            <p className="text-sm font-medium text-fg">Métricas agregadas</p>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
+            <table className="w-full text-sm">
               <thead>
-                <tr className="text-left text-zinc-500 border-b border-zinc-800">
-                  <th className="py-2 pr-4">Config</th>
-                  <th className="py-2 pr-4">Rank</th>
-                  <th className="py-2 pr-4">Score</th>
-                  <th className="py-2 pr-4">Fichero</th>
-                  <th className="py-2 pr-4">Página</th>
-                  <th className="py-2">Tiempo</th>
+                <tr className="text-left text-faint border-b border-line text-xs">
+                  <th className="px-4 py-2 font-medium">Configuración</th>
+                  <th className="px-4 py-2 font-medium">Latencia media</th>
+                  <th className="px-4 py-2 font-medium">Top-1 score</th>
+                  <th className="px-4 py-2 font-medium">Score medio</th>
+                  <th className="px-4 py-2 font-medium" title="Mean Jaccard de páginas vs baseline">
+                    Acuerdo c/ baseline
+                  </th>
+                  <th className="px-4 py-2 font-medium">Errores</th>
                 </tr>
               </thead>
               <tbody>
-                {runResults.flatMap(({ config, results, elapsed }) =>
-                  results.map((r, ri) => (
-                    <tr key={`${config.label}-${ri}`} className="border-b border-zinc-900 hover:bg-zinc-900/50">
-                      <td className="py-1.5 pr-4 text-zinc-300 whitespace-nowrap">{ri === 0 ? config.label : ""}</td>
-                      <td className="py-1.5 pr-4 text-zinc-500">#{ri + 1}</td>
-                      <td className="py-1.5 pr-4 font-mono text-blue-400">{r.score.toFixed(4)}</td>
-                      <td className="py-1.5 pr-4 text-zinc-400 max-w-xs truncate">{r.filename}</td>
-                      <td className="py-1.5 pr-4 text-zinc-500">{r.page_num}</td>
-                      <td className="py-1.5 text-zinc-500">{ri === 0 ? `${elapsed.toFixed(2)}s` : ""}</td>
-                    </tr>
-                  ))
-                )}
+                {metrics.map((m) => (
+                  <tr key={m.label} className="border-b border-line/50 last:border-0 hover:bg-surface-2">
+                    <td className="px-4 py-2.5 text-fg">{m.label}</td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={cn(
+                          "tabular-nums",
+                          m.avgLatency === bestLatency ? "text-ok font-medium" : "text-muted"
+                        )}
+                      >
+                        {m.avgLatency.toFixed(0)} ms
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={cn(
+                          "tabular-nums",
+                          m.avgTopScore === bestTop ? "text-ok font-medium" : "text-muted"
+                        )}
+                      >
+                        {m.avgTopScore.toFixed(3)}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-muted tabular-nums">{m.avgScore.toFixed(3)}</td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <div className="w-16 h-1.5 rounded-full bg-surface-3 overflow-hidden">
+                          <div
+                            className="h-full bg-accent rounded-full"
+                            style={{ width: `${m.agreement * 100}%` }}
+                          />
+                        </div>
+                        <span className="text-faint text-xs tabular-nums">
+                          {(m.agreement * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {m.errors > 0 ? (
+                        <Badge tone="danger">{m.errors}</Badge>
+                      ) : (
+                        <span className="text-faint">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        </>
+        </Card>
       )}
 
-      {lightbox && (
-        <PageLightbox
-          docId={lightbox.result.doc_id}
-          pageNum={lightbox.result.page_num}
-          filename={lightbox.result.filename}
-          query={lightbox.query}
-          onClose={() => setLightbox(null)}
-        />
+      {/* Per-query drilldown */}
+      {rows.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-fg">Detalle por query</p>
+          {rows.map((row, i) => (
+            <Card key={i} className="overflow-hidden">
+              <button
+                onClick={() => toggleRow(i)}
+                className="w-full flex items-center gap-2.5 px-4 py-2.5 hover:bg-surface-2 transition text-left"
+              >
+                {expanded.has(i) ? (
+                  <ChevronDown size={14} className="text-faint" />
+                ) : (
+                  <ChevronRight size={14} className="text-faint" />
+                )}
+                <span className="text-sm text-fg flex-1 truncate">{row.query}</span>
+                <span className="text-[11px] text-faint">{row.runs.length} configs</span>
+              </button>
+              {expanded.has(i) && (
+                <div
+                  className="grid gap-3 px-4 py-3 border-t border-line"
+                  style={{ gridTemplateColumns: `repeat(${row.runs.length}, minmax(0,1fr))` }}
+                >
+                  {row.runs.map((run) => (
+                    <div key={run.label} className="min-w-0">
+                      <p className="text-[11px] font-medium text-muted mb-1.5 truncate">
+                        {run.label}{" "}
+                        <span className="text-faint">· {run.elapsed_ms.toFixed(0)}ms</span>
+                      </p>
+                      {run.error ? (
+                        <p className="text-[11px] text-danger">{run.error}</p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {run.results.map((r, ri) => (
+                            <li
+                              key={`${pageKey(r)}-${ri}`}
+                              className="flex items-center gap-1.5 text-[11px]"
+                            >
+                              <span className="text-faint w-3">{ri + 1}</span>
+                              <span className="text-muted truncate flex-1" title={r.filename}>
+                                {r.filename} p.{r.page_num}
+                              </span>
+                              <ScorePill score={r.score} />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
       )}
-    </div>
+    </Page>
   );
 }
