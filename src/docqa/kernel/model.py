@@ -83,7 +83,8 @@ class ChunkSearchResult:
     page_last: int
     section_path: str
     score: float
-    text_snippet: str = ""
+    text_snippet: str = ""   # UI-friendly truncation
+    text: str = ""           # full chunk text — fed to the answer LLM
     element_types: list[str] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
 

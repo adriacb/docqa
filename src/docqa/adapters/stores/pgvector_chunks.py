@@ -214,6 +214,7 @@ class PgVectorChunkStore(ChunkStore):
 
     @staticmethod
     def _row_to_result(row) -> ChunkSearchResult:
+        text = row[7] or ""
         return ChunkSearchResult(
             chunk_id=str(row[0]),
             doc_id=row[1],
@@ -222,7 +223,8 @@ class PgVectorChunkStore(ChunkStore):
             page_last=row[4],
             section_path=row[5],
             score=float(row[9]) if row[9] is not None else 0.0,
-            text_snippet=(row[7] or "")[:300],
+            text_snippet=text[:300],
+            text=text,
             element_types=row[6] or [],
             metadata=row[8] if isinstance(row[8], dict) else {},
         )

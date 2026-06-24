@@ -184,5 +184,6 @@ def _format_context(sources: list[ChunkSearchResult]) -> str:
     blocks: list[str] = []
     for r in sources:
         pages = f"pág. {r.page_first}" if r.page_first == r.page_last else f"págs. {r.page_first}-{r.page_last}"
-        blocks.append(f"[{r.doc_id} · {pages} · {r.section_path}]\n{r.text_snippet}")
+        body = r.text or r.text_snippet  # full chunk text for the LLM, snippet as fallback
+        blocks.append(f"[{r.doc_id} · {pages} · {r.section_path}]\n{body}")
     return "\n\n".join(blocks)
