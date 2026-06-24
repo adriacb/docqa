@@ -169,6 +169,21 @@ class PgVectorChunkStore(ChunkStore):
         ).fetchall()
         return [self._row_to_result(r) for r in rows]
 
+    def list_documents(self) -> list[dict]:
+        rows = self._conn.execute(
+            """
+            SELECT doc_id, filename, COUNT(*) AS chunk_count,
+                   COALESCE(MAX(page_last), 0) AS page_count
+            FROM chunks
+            GROUP BY doc_id, filename
+            ORDER BY doc_id
+            """
+        ).fetchall()
+        return [
+            {"doc_id": r[0], "filename": r[1], "chunk_count": r[2], "page_count": r[3]}
+            for r in rows
+        ]
+
     def delete_by_doc_id(self, doc_id: str) -> None:
         self._conn.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
         logger.info("Chunks del documento '{}' eliminados.", doc_id)

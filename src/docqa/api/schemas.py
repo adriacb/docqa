@@ -138,3 +138,54 @@ class ExperimentResponse(BaseModel):
     query: str
     k: int
     runs: list[ExperimentRunResult]
+
+
+# ------------------------------------------------------------------ #
+# Audit pipeline (text/chunk path)                                    #
+# ------------------------------------------------------------------ #
+
+class AuditDocumentSchema(BaseModel):
+    doc_id: str
+    filename: str
+    chunk_count: int
+    page_count: int
+
+
+class ChunkResultSchema(BaseModel):
+    chunk_id: str
+    doc_id: str
+    filename: str
+    page_first: int
+    page_last: int
+    section_path: str
+    score: float
+    text_snippet: str = ""
+    element_types: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(8, ge=1, le=30)
+    doc_id: str | None = None
+    section_path: str | None = None
+    use_bm25: bool = True
+
+
+class AuditSearchResponse(BaseModel):
+    query: str
+    results: list[ChunkResultSchema]
+    timings: dict[str, float] = Field(default_factory=dict)
+
+
+class AuditAnswerRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(8, ge=1, le=30)
+    doc_id: str | None = None
+
+
+class AuditAnswerResponse(BaseModel):
+    query: str
+    answer: str
+    sources: list[ChunkResultSchema] = Field(default_factory=list)
+    timings: dict[str, float] = Field(default_factory=dict)

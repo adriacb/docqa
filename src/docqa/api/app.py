@@ -12,13 +12,19 @@ import torch
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from docqa.adapters.answerers.anthropic import AnthropicAnswerer
+from docqa.adapters.chunkers.flat import FlatChunker
 from docqa.adapters.embedders.colqwen2 import ColQwen2Embedder
+from docqa.adapters.embedders.qwen3_text import Qwen3TextEmbedder
 from docqa.adapters.extractors.anthropic_extractor import AnthropicExtractor
 from docqa.adapters.loaders.pdf import PdfLoader
+from docqa.adapters.parsers.pymupdf import PyMuPDFParser, PyMuPDFTriager
 from docqa.adapters.rerankers.argus import ArgusReranker
 from docqa.adapters.routers.anthropic_router import AnthropicRouter
 from docqa.adapters.stores.pgvector import PgVectorStore
+from docqa.adapters.stores.pgvector_chunks import PgVectorChunkStore
 from docqa.api.jobs import JobStore
+from docqa.api.routes.audit import router as audit_router
 from docqa.api.routes.chat import router as chat_router
 from docqa.api.routes.documents import router as documents_router
 from docqa.api.routes.experiments import router as experiments_router
@@ -28,6 +34,8 @@ from docqa.api.schemas import HealthResponse
 from docqa.config import settings
 from docqa.kernel.contracts import EmbeddingModel
 from docqa.kernel.model import EmbeddedPage, Page
+from docqa.pipeline.audit_ingest import AuditIngestPipeline
+from docqa.pipeline.audit_search import AuditSearchPipeline
 from docqa.pipeline.ingest import IngestPipeline, StructuredIngestPipeline
 
 
@@ -88,6 +96,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.model_name = settings.model_name
     app.state.docs_path = Path(settings.docs_path)
 
+    # --- Audit text/chunk pipeline (Phase 0) — coexists with the visual path ---
+    chunk_store = PgVectorChunkStore()
+    chunk_store.ensure_table()
+    text_embedder = Qwen3TextEmbedder()  # lazy: loads VRAM on first use
+    answerer = AnthropicAnswerer() if settings.anthropic_api_key else None
+    app.state.chunk_store = chunk_store
+    app.state.text_embedder = text_embedder
+    app.state.audit_ingest = AuditIngestPipeline(
+        triager=PyMuPDFTriager(),
+        parser=PyMuPDFParser(),
+        chunker=FlatChunker(),
+        embedder=text_embedder,
+        store=chunk_store,
+    )
+    app.state.audit_search = AuditSearchPipeline(
+        embedder=text_embedder,
+        store=chunk_store,
+        answerer=answerer,
+        gpu_lock=gpu_lock,
+    )
+
     yield
 
     del app.state.embedder
@@ -116,6 +145,7 @@ def create_app() -> FastAPI:
     app.include_router(search_router)
     app.include_router(experiments_router)
     app.include_router(stats_router)
+    app.include_router(audit_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["meta"])
     async def health() -> HealthResponse:

@@ -271,6 +271,11 @@ class ChunkStore(ABC):
     def get_by_section(self, doc_id: str, section_path: str) -> list[ChunkSearchResult]: ...
 
     @abstractmethod
+    def list_documents(self) -> list[dict]:
+        """Returns [{doc_id, filename, chunk_count, page_count}] for ingested docs."""
+        ...
+
+    @abstractmethod
     def delete_by_doc_id(self, doc_id: str) -> None: ...
 
 
