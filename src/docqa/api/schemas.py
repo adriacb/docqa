@@ -84,3 +84,57 @@ class SearchResultSchema(BaseModel):
     page_num: int
     score: float
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ #
+# Stats                                                                #
+# ------------------------------------------------------------------ #
+
+class GpuStats(BaseModel):
+    available: bool
+    name: str | None = None
+    vram_used_mb: float | None = None
+    vram_total_mb: float | None = None
+    vram_reserved_mb: float | None = None
+
+
+class StatsResponse(BaseModel):
+    doc_count: int
+    page_count: int
+    section_count: int
+    embedder: str
+    reranker: str
+    gpu: GpuStats
+
+
+# ------------------------------------------------------------------ #
+# Experiments (Playground A/B + Benchmark)                            #
+# ------------------------------------------------------------------ #
+
+class ExperimentConfig(BaseModel):
+    label: str
+    use_reranker: bool = False
+    use_router: bool = False
+    use_context_exp: bool = True
+
+
+class ExperimentRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    configs: list[ExperimentConfig] = Field(min_length=1, max_length=8)
+    k: int = Field(5, ge=1, le=20)
+    oversample: int = Field(15, ge=1, le=100)
+
+
+class ExperimentRunResult(BaseModel):
+    label: str
+    config: ExperimentConfig
+    results: list[SearchResultSchema]
+    timings: dict[str, float] = Field(default_factory=dict)
+    elapsed_ms: float
+    error: str | None = None
+
+
+class ExperimentResponse(BaseModel):
+    query: str
+    k: int
+    runs: list[ExperimentRunResult]

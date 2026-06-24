@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 from typing import Any, Protocol, runtime_checkable
 
 from loguru import logger
@@ -72,23 +73,48 @@ class SearchPipeline:
         """Entrypoint público asíncrono. GPU/IO en thread pool."""
         return await asyncio.to_thread(self._execute_sync, raw_query, k)  # type: ignore[arg-type]
 
-    def _execute_sync(self, raw_query: str, k: int) -> list[SearchResult]:
+    async def execute_timed(
+        self, raw_query: str, k: int = 3
+    ) -> tuple[list[SearchResult], dict[str, float]]:
+        """Como execute() pero además devuelve timings por etapa (en ms)."""
+        timings: dict[str, float] = {}
+        results = await asyncio.to_thread(self._execute_sync, raw_query, k, timings)  # type: ignore[arg-type]
+        return results, timings
+
+    def _execute_sync(
+        self, raw_query: str, k: int, timings: dict[str, float] | None = None
+    ) -> list[SearchResult]:
+        def _mark(stage: str, t0: float) -> float:
+            now = time.perf_counter()
+            if timings is not None:
+                timings[stage] = round((now - t0) * 1000, 1)
+            return now
+
+        t_all = time.perf_counter()
+
         # 1. Traducción de intención (Self-Querying)
+        t0 = time.perf_counter()
         semantic_query, section_filter = self._translate_query(raw_query)
+        _mark("router_ms", t0)
         logger.info(
             "Router → semantic_query={!r}  section_filter={!r}",
             semantic_query, section_filter,
         )
 
         # 2. Embedding en GPU (protegido por lock)
+        t0 = time.perf_counter()
         with self._gpu_lock:
             query_vectors = self._model.embed_query(semantic_query)
+        _mark("embed_ms", t0)
 
         # 3. Búsqueda híbrida inicial (MaxSim + filtro de payload)
+        t0 = time.perf_counter()
         initial_hits = self._store.search(query_vectors, k, section_filter)
+        _mark("search_ms", t0)
 
         # 4. Context Expansion (opcional): por cada sección única encontrada,
         #    recuperamos TODAS sus páginas para dar contexto completo.
+        t0 = time.perf_counter()
         deduped: dict[tuple[str, int], SearchResult] = {}
 
         if not self._context_expansion:
@@ -125,13 +151,19 @@ class SearchPipeline:
                     deduped[key] = page
 
         expanded = list(deduped.values())
+        _mark("expand_ms", t0)
 
         if self._reranker is not None:
+            t0 = time.perf_counter()
             with self._gpu_lock:
-                return self._reranker.rerank(semantic_query, expanded, k)
+                reranked = self._reranker.rerank(semantic_query, expanded, k)
+            _mark("rerank_ms", t0)
+            _mark("total_ms", t_all)
+            return reranked
 
         # Sin reranker: ordenar por score desc y truncar a k
         expanded.sort(key=lambda r: r.score, reverse=True)
+        _mark("total_ms", t_all)
         return expanded[:k]
 
     def _translate_query(self, raw_query: str) -> tuple[str, str | None]:

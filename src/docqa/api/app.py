@@ -21,7 +21,9 @@ from docqa.adapters.stores.pgvector import PgVectorStore
 from docqa.api.jobs import JobStore
 from docqa.api.routes.chat import router as chat_router
 from docqa.api.routes.documents import router as documents_router
+from docqa.api.routes.experiments import router as experiments_router
 from docqa.api.routes.search import router as search_router
+from docqa.api.routes.stats import router as stats_router
 from docqa.api.schemas import HealthResponse
 from docqa.config import settings
 from docqa.kernel.contracts import EmbeddingModel
@@ -112,6 +114,8 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(documents_router)
     app.include_router(search_router)
+    app.include_router(experiments_router)
+    app.include_router(stats_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["meta"])
     async def health() -> HealthResponse:
