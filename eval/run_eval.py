@@ -1,0 +1,164 @@
+"""
+Golden-set evaluation for the audit (text/chunk) retrieval pipeline.
+
+Runs each labelled question through AuditSearchPipeline in-process and reports
+retrieval metrics — the Phase 0 exit criterion is the page-hit rate.
+
+Usage:
+    uv run python -m eval.run_eval                  # retrieval metrics, k=8
+    uv run python -m eval.run_eval --k 5
+    uv run python -m eval.run_eval --doc acabello_2026
+    uv run python -m eval.run_eval --judge          # + end-to-end answer grading (uses Anthropic)
+
+Add questions by appending JSONL lines to eval/golden_set.jsonl:
+    {"id","type","doc_id","question","expected_pages":[..],"expected_answer","notes"}
+where type ∈ {semantic, structural, table, figure}.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from docqa.adapters.answerers.anthropic import AnthropicAnswerer
+from docqa.adapters.embedders.qwen3_text import Qwen3TextEmbedder
+from docqa.adapters.stores.pgvector_chunks import PgVectorChunkStore
+from docqa.config import settings
+from docqa.pipeline.audit_search import AuditSearchPipeline
+
+GOLDEN_PATH = Path(__file__).parent / "golden_set.jsonl"
+
+_JUDGE_PROMPT = """\
+Eres un evaluador estricto. Compara la RESPUESTA del sistema con la RESPUESTA \
+ESPERADA para la PREGUNTA. Devuelve SOLO un JSON: {{"verdict": "correct"|"partial"|"incorrect", "reason": "<breve>"}}.
+- correct: cubre los hechos clave de la esperada sin contradicciones ni invenciones.
+- partial: parcialmente correcta o incompleta.
+- incorrect: falta lo esencial, contradice, o inventa.
+
+PREGUNTA: {question}
+RESPUESTA ESPERADA: {expected}
+RESPUESTA DEL SISTEMA: {actual}"""
+
+
+@dataclass
+class GoldenItem:
+    id: str
+    type: str
+    doc_id: str
+    question: str
+    expected_pages: list[int]
+    expected_answer: str
+    notes: str | None = None
+
+
+def load_golden(doc_filter: str | None) -> list[GoldenItem]:
+    items: list[GoldenItem] = []
+    for line in GOLDEN_PATH.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        d = json.loads(line)
+        if doc_filter and d.get("doc_id") != doc_filter:
+            continue
+        items.append(GoldenItem(**d))
+    return items
+
+
+def _retrieval_metrics(expected: list[int], ranked_pages: list[int]) -> dict[str, float]:
+    exp = set(expected)
+    topk = set(ranked_pages)
+    hit = 1.0 if exp & topk else 0.0
+    recall = len(exp & topk) / len(exp) if exp else 0.0
+    mrr = 0.0
+    for rank, pg in enumerate(ranked_pages, start=1):
+        if pg in exp:
+            mrr = 1.0 / rank
+            break
+    return {"page_hit": hit, "recall": recall, "mrr": mrr}
+
+
+async def evaluate(k: int, doc_filter: str | None, judge: bool) -> None:
+    items = load_golden(doc_filter)
+    if not items:
+        print("No golden items (check --doc filter / golden_set.jsonl).")
+        return
+
+    store = PgVectorChunkStore()
+    embedder = Qwen3TextEmbedder()
+    answerer = AnthropicAnswerer() if (judge and settings.anthropic_api_key) else None
+    pipeline = AuditSearchPipeline(embedder=embedder, store=store, answerer=answerer)
+
+    rows: list[tuple[GoldenItem, dict[str, float], str | None, list[int]]] = []
+    agg = {"page_hit": 0.0, "recall": 0.0, "mrr": 0.0}
+    judged = {"correct": 0, "partial": 0, "incorrect": 0}
+
+    for it in items:
+        results, _ = await pipeline.search(it.question, k, doc_id=it.doc_id)
+        ranked_pages = [r.page_first for r in results]
+        m = _retrieval_metrics(it.expected_pages, ranked_pages)
+        for key in agg:
+            agg[key] += m[key]
+
+        verdict = None
+        if answerer is not None:
+            ans = await pipeline.answer(it.question, k, doc_id=it.doc_id)
+            raw = await asyncio.to_thread(
+                answerer.generate,
+                _JUDGE_PROMPT.format(question=it.question, expected=it.expected_answer, actual=ans.answer),
+                256,
+            )
+            try:
+                verdict = json.loads(raw[raw.find("{"): raw.rfind("}") + 1]).get("verdict", "?")
+            except Exception:
+                verdict = "?"
+            if verdict in judged:
+                judged[verdict] += 1
+        rows.append((it, m, verdict, ranked_pages))
+
+    # ---- report (ASCII-only: Windows consoles are cp1252) ----
+    bar = "-" * 72
+    print(f"\nGolden-set eval | {len(items)} questions | k={k}\n" + bar)
+    hdr = f"{'id':<14}{'type':<11}{'hit':>4}{'recall':>8}{'mrr':>6}  pages(exp->got)"
+    if answerer:
+        hdr += "  verdict"
+    print(hdr)
+    print(bar)
+    for it, m, verdict, ranked_pages in rows:
+        # dedup retrieved pages preserving rank order, trim for readability
+        seen: list[int] = []
+        for p in ranked_pages:
+            if p not in seen:
+                seen.append(p)
+        results_note = f"{it.expected_pages}->{seen[:5]}"
+        line = (
+            f"{it.id:<14}{it.type:<11}"
+            f"{'Y' if m['page_hit'] else '.':>4}{m['recall']:>8.2f}{m['mrr']:>6.2f}  {results_note}"
+        )
+        if answerer:
+            line += f"  {verdict}"
+        print(line)
+
+    n = len(items)
+    print(bar)
+    print(
+        f"{'MEAN':<25}{agg['page_hit']/n:>4.2f}{agg['recall']/n:>8.2f}{agg['mrr']/n:>6.2f}"
+    )
+    if answerer:
+        print(f"\nAnswer grading: {judged}  "
+              f"(accuracy={judged['correct']/n:.2f}, "
+              f"non-incorrect={(judged['correct']+judged['partial'])/n:.2f})")
+
+
+async def _main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--k", type=int, default=8)
+    ap.add_argument("--doc", type=str, default=None, help="filter to one doc_id")
+    ap.add_argument("--judge", action="store_true", help="grade answers with an LLM (uses Anthropic)")
+    args = ap.parse_args()
+    await evaluate(args.k, args.doc, args.judge)
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())
