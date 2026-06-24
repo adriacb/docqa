@@ -1,0 +1,146 @@
+"""
+Audit text-retrieval ingest pipeline (Phase 0).
+
+Flow:  triage → parse (per page) → chunk → embed → store.
+
+Coexists with IngestPipeline (visual MaxSim path) — it never touches the
+`documents` table, only `chunks`. Orchestrates ports only; all model/DB detail
+lives in adapters.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from pathlib import Path
+
+from loguru import logger
+
+from docqa.kernel.contracts import (
+    Chunker,
+    ChunkStore,
+    DocumentParser,
+    DocumentTriager,
+    TextEmbedder,
+)
+from docqa.kernel.model import FileIngestResult, IngestResult, ParsedElement
+
+
+class AuditIngestPipeline:
+    def __init__(
+        self,
+        triager: DocumentTriager,
+        parser: DocumentParser,
+        chunker: Chunker,
+        embedder: TextEmbedder,
+        store: ChunkStore,
+    ) -> None:
+        self._triager = triager
+        self._parser = parser
+        self._chunker = chunker
+        self._embedder = embedder
+        self._store = store
+        self._gpu_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ #
+    # Public API                                                          #
+    # ------------------------------------------------------------------ #
+
+    def execute(self, file_path: str | Path, doc_id: str | None = None) -> int:
+        """Ingesta un PDF en el índice de chunks. Devuelve nº de chunks indexados."""
+        path = Path(file_path)
+        effective_doc_id = doc_id or path.stem
+        with self._gpu_lock:
+            return self._ingest_one(str(path), path.name, effective_doc_id)
+
+    async def execute_many(
+        self,
+        pdf_paths: list[tuple[str | Path, str | None]],
+    ) -> IngestResult:
+        return await asyncio.to_thread(self._execute_many_sync, pdf_paths)
+
+    async def delete_document(self, doc_id: str) -> None:
+        await asyncio.to_thread(self._store.delete_by_doc_id, doc_id)
+
+    # ------------------------------------------------------------------ #
+    # Internals                                                           #
+    # ------------------------------------------------------------------ #
+
+    def _execute_many_sync(
+        self,
+        pdf_paths: list[tuple[str | Path, str | None]],
+    ) -> IngestResult:
+        result = IngestResult()
+        t0 = time.monotonic()
+        self._store.ensure_table()
+        with self._gpu_lock:
+            self._embedder.load_model()
+            try:
+                for raw_path, doc_id in pdf_paths:
+                    path = Path(raw_path)
+                    effective_doc_id = doc_id or path.stem
+                    try:
+                        n = self._ingest_one(
+                            str(path), path.name, effective_doc_id, load_model=False
+                        )
+                        result.files.append(
+                            FileIngestResult(
+                                pdf_path=str(path),
+                                doc_id=effective_doc_id,
+                                pages_ingested=n,
+                            )
+                        )
+                        result.total_pages += n
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("Fallo ingestando {}", path)
+                        result.files.append(
+                            FileIngestResult(
+                                pdf_path=str(path),
+                                doc_id=effective_doc_id,
+                                pages_ingested=0,
+                                error=str(exc),
+                            )
+                        )
+            finally:
+                self._embedder.unload_model()
+        result.duration_s = time.monotonic() - t0
+        return result
+
+    def _ingest_one(
+        self,
+        file_path: str,
+        filename: str,
+        doc_id: str,
+        *,
+        load_model: bool = True,
+    ) -> int:
+        self._store.ensure_table()
+        triage = self._triager.triage(file_path)
+
+        elements: list[ParsedElement] = []
+        for page_idx, t in enumerate(triage):
+            page_num = page_idx + 1
+            page_elements = self._parser.parse_page(
+                file_path, page_num, is_scanned=t.is_scanned
+            )
+            for el in page_elements:
+                el.doc_id = doc_id  # honour caller-supplied doc_id over path stem
+            elements.extend(page_elements)
+
+        chunks = self._chunker.chunk(elements, filename=filename)
+        chunks = [c for c in chunks if c.text]  # Phase 0: skip empty/figure-only chunks
+        if not chunks:
+            logger.warning("{}: 0 chunks con texto (¿escaneado? requiere Fase 1 OCR).", filename)
+            return 0
+
+        if load_model:
+            self._embedder.load_model()
+        try:
+            embeddings = self._embedder.embed_texts([c.text for c in chunks])
+        finally:
+            if load_model:
+                self._embedder.unload_model()
+
+        self._store.upsert(chunks, embeddings)
+        logger.info("{}: {} chunks indexados.", filename, len(chunks))
+        return len(chunks)

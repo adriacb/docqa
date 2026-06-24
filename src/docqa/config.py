@@ -35,5 +35,13 @@ class Settings:
     argus_model_name: str = "DataScience-UIBK/Argus-Colqwen3.5-4b-v0"
     argus_batch_size: int = 2  # conservador: Argus-4B ocupa ~9.4 GB bf16
 
+    # --- Audit pipeline (text/chunk path) ---
+    text_embedding_model: str = field(
+        default_factory=lambda: os.getenv("TEXT_EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B")
+    )
+    text_embedding_dim: int = field(
+        default_factory=lambda: int(os.getenv("TEXT_EMBEDDING_DIM", "1024"))
+    )
+
 
 settings = Settings()
