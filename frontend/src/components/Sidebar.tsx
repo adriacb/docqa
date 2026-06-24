@@ -12,6 +12,7 @@ import {
   Cpu,
   HardDrive,
   Layers,
+  ScanSearch,
   PanelLeftClose,
   PanelLeftOpen,
   Circle,
@@ -27,6 +28,7 @@ const GROUPS: {
     label: "Trabajo",
     links: [
       { href: "/chat", label: "Chat", icon: MessageSquare },
+      { href: "/audit", label: "Auditoría", icon: ScanSearch },
       { href: "/playground", label: "Playground", icon: FlaskConical },
     ],
   },

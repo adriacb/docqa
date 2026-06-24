@@ -220,3 +220,101 @@ export const PRESET_CONFIGS: ExperimentConfig[] = [
   { label: "+ Argus reranker", use_reranker: true, use_router: false, use_context_exp: true },
   { label: "Full pipeline", use_reranker: true, use_router: true, use_context_exp: true },
 ];
+
+// ------------------------------------------------------------------ //
+// Audit pipeline (text/chunk path)                                    //
+// ------------------------------------------------------------------ //
+
+export interface AuditDocument {
+  doc_id: string;
+  filename: string;
+  chunk_count: number;
+  page_count: number;
+}
+
+export interface ChunkResult {
+  chunk_id: string;
+  doc_id: string;
+  filename: string;
+  page_first: number;
+  page_last: number;
+  section_path: string;
+  score: number;
+  text_snippet: string;
+  element_types: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface AuditSearchResponse {
+  query: string;
+  results: ChunkResult[];
+  timings: Record<string, number>;
+}
+
+export interface AuditAnswerResponse {
+  query: string;
+  answer: string;
+  sources: ChunkResult[];
+  timings: Record<string, number>;
+}
+
+export async function ingestAudit(pdfPaths: string[], docIds?: string[]): Promise<Job> {
+  const res = await fetch(`${BASE}/audit/ingest`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pdf_paths: pdfPaths, doc_ids: docIds ?? null }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function searchAudit(params: {
+  query: string;
+  k?: number;
+  doc_id?: string | null;
+  section_path?: string | null;
+  use_bm25?: boolean;
+}): Promise<AuditSearchResponse> {
+  const res = await fetch(`${BASE}/audit/search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: params.query,
+      k: params.k ?? 8,
+      doc_id: params.doc_id ?? null,
+      section_path: params.section_path ?? null,
+      use_bm25: params.use_bm25 ?? true,
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function answerAudit(params: {
+  query: string;
+  k?: number;
+  doc_id?: string | null;
+}): Promise<AuditAnswerResponse> {
+  const res = await fetch(`${BASE}/audit/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: params.query,
+      k: params.k ?? 8,
+      doc_id: params.doc_id ?? null,
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function listAuditDocuments(): Promise<AuditDocument[]> {
+  const res = await fetch(`${BASE}/audit/documents`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function deleteAuditDocument(docId: string): Promise<void> {
+  const res = await fetch(`${BASE}/audit/${encodeURIComponent(docId)}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await res.text());
+}
