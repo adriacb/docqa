@@ -120,7 +120,7 @@ async def evaluate(k: int, doc_filter: str | None, judge: bool) -> None:
     # ---- report (ASCII-only: Windows consoles are cp1252) ----
     bar = "-" * 72
     print(f"\nGolden-set eval | {len(items)} questions | k={k}\n" + bar)
-    hdr = f"{'id':<14}{'type':<11}{'hit':>4}{'recall':>8}{'mrr':>6}  pages(exp->got)"
+    hdr = f"{'id':<22}{'type':<11}{'hit':>4}{'recall':>8}{'mrr':>6}  pages(exp->got)"
     if answerer:
         hdr += "  verdict"
     print(hdr)
@@ -133,7 +133,7 @@ async def evaluate(k: int, doc_filter: str | None, judge: bool) -> None:
                 seen.append(p)
         results_note = f"{it.expected_pages}->{seen[:5]}"
         line = (
-            f"{it.id:<14}{it.type:<11}"
+            f"{it.id:<22}{it.type:<11}"
             f"{'Y' if m['page_hit'] else '.':>4}{m['recall']:>8.2f}{m['mrr']:>6.2f}  {results_note}"
         )
         if answerer:
