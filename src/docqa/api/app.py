@@ -18,6 +18,7 @@ from docqa.adapters.embedders.colqwen2 import ColQwen2Embedder
 from docqa.adapters.embedders.qwen3_text import Qwen3TextEmbedder
 from docqa.adapters.extractors.anthropic_extractor import AnthropicExtractor
 from docqa.adapters.loaders.pdf import PdfLoader
+from docqa.adapters.parsers.cascade import CascadeParser, build_vlm_parser
 from docqa.adapters.parsers.pymupdf import PyMuPDFParser, PyMuPDFTriager
 from docqa.adapters.rerankers.argus import ArgusReranker
 from docqa.adapters.routers.anthropic_router import AnthropicRouter
@@ -103,9 +104,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     answerer = AnthropicAnswerer() if settings.anthropic_api_key else None
     app.state.chunk_store = chunk_store
     app.state.text_embedder = text_embedder
+    # Cascade: native pages → PyMuPDF, scanned pages → VLM backbone (config-selected).
+    audit_parser = CascadeParser(native=PyMuPDFParser(), scanned=build_vlm_parser())
     app.state.audit_ingest = AuditIngestPipeline(
         triager=PyMuPDFTriager(),
-        parser=PyMuPDFParser(),
+        parser=audit_parser,
         chunker=FlatChunker(),
         embedder=text_embedder,
         store=chunk_store,

@@ -57,7 +57,7 @@ pipeline/audit_search.py  ← AuditSearchPipeline (use case: hybrid retrieval �
 | Phase | What is built | Exit criterion |
 |-------|--------------|----------------|
 | 0 | PyMuPDF native text → `ParsedElement` → `FlatChunker` → `PgVectorChunkStore` (Qwen3-Embedding-4B) | QA over native-text docs with page citation |
-| 1 | VLM backbone parser (PaddleOCR-VL-1.5 **or** MinerU2.5, decided by benchmark on real docs) → scanned pages + tables + bbox traceability | Scanned docs ingested with correct bbox; table TEDS ≥ threshold |
+| 1 | VLM backbone parser → scanned pages + tables + bbox traceability. Two `DocumentParser` impls behind a `CascadeParser` (native→PyMuPDF, scanned→VLM): **ClaudeVisionParser** (API, validated end-to-end) and **PaddleOCRVLParser** (local, install-pending). Backbone selected by `VLM_PARSER_BACKBONE`. | Scanned docs ingested with correct bbox; table TEDS ≥ threshold |
 | 2 | `ChartDescriber` (Qwen2.5-VL-7B, cascade: figure pages only) | Correct answers to figure-specific questions |
 | 3 | `HierarchyBuilder` + cross-page section stitching | Section filter + page-range continuity across 200-page reports |
 | 4 | Visual retrieval (ColQwen2 / Qwen3-VL-Embedding) — **optional** | Only if Phase 2 is insufficient for chart queries |
@@ -71,7 +71,7 @@ Do **not** start a new phase before the previous one fails on a measurable crite
 
 | Decision | Options | How to resolve |
 |----------|---------|----------------|
-| Backbone parser (Phase 1) | PaddleOCR-VL-1.5 vs MinerU2.5 | Benchmark on a representative sample of real audit docs; prioritise table fidelity (TEDS) and cifra accuracy |
+| Backbone parser (Phase 1) | ClaudeVision (API) vs PaddleOCR-VL (local) vs MinerU2.5 | Both ClaudeVision + PaddleOCR-VL adapters built. ClaudeVision validated on the CIA scan; pick the local default by benchmarking table fidelity (TEDS) on real audit docs once PaddleOCR-VL is installed. |
 | Self-hosted vs API (LLM for answers) | Local Qwen3-8B/32B vs Anthropic API | Compliance: if audit data cannot leave the perimeter → self-hosted; otherwise Anthropic API |
 | Visual retrieval (Phase 4) | Enable or skip | Activate only if Phase 2 chart descriptions do not cover the question set |
 | Hierarchy model | Rule-based (`RuleBasedHierarchyBuilder`) vs trained encoder | Start rule-based; train own model only if format variety justifies it |

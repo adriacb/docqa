@@ -43,5 +43,15 @@ class Settings:
         default_factory=lambda: int(os.getenv("TEXT_EMBEDDING_DIM", "1024"))
     )
 
+    # --- Phase 1 VLM backbone (scanned pages) ---
+    # Which DocumentParser handles scanned pages: "claude" | "paddleocr_vl" | "none".
+    vlm_parser_backbone: str = field(
+        default_factory=lambda: os.getenv("VLM_PARSER_BACKBONE", "claude")
+    )
+    vlm_render_dpi: int = field(default_factory=lambda: int(os.getenv("VLM_RENDER_DPI", "200")))
+    paddleocr_vl_model: str = field(
+        default_factory=lambda: os.getenv("PADDLEOCR_VL_MODEL", "PaddleOCR-VL")
+    )
+
 
 settings = Settings()
