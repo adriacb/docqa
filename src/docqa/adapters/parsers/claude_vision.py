@@ -29,9 +29,11 @@ contenido en ORDEN DE LECTURA como JSON. Para cada bloque de layout:
 (x derecha, y abajo).
 - "text": transcripción FIEL del bloque. Para "table" usa Markdown de tabla. Para \
 "figure" una breve descripción. No inventes cifras: transcribe exactamente lo que ves.
+- "level": SOLO para "title" — profundidad del encabezado (1 = capítulo/sección \
+principal, 2 = subsección, 3 = sub-subsección), según el tamaño y la jerarquía visual.
 
 Devuelve SOLO el JSON, sin markdown ni explicación:
-{"elements": [{"type": "...", "bbox": [..], "text": "..."}]}"""
+{"elements": [{"type": "...", "bbox": [..], "text": "...", "level": N}]}"""
 
 _TYPE_MAP = {
     "title": ElementType.TITLE,
@@ -104,6 +106,7 @@ class ClaudeVisionParser(DocumentParser):
                 bbox = norm_bbox_to_points(tuple(bbox_raw[:4]), w_pt, h_pt)
             except Exception:
                 bbox = BBox(0.0, 0.0, w_pt, h_pt)
+            level = blk.get("level")
             elements.append(
                 ParsedElement(
                     doc_id=doc_id,
@@ -112,6 +115,7 @@ class ClaudeVisionParser(DocumentParser):
                     bbox=bbox,
                     text=str(blk.get("text", "")).strip(),
                     reading_order=order,
+                    heading_level=int(level) if etype == ElementType.TITLE and level else None,
                 )
             )
         return elements

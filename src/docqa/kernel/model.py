@@ -45,6 +45,10 @@ class ParsedElement:
     # For FIGURE elements: path or identifier of the saved crop image
     figure_ref: str | None = None
     reading_order: int = 0
+    # Heading depth for TITLE elements (1 = top level); None for non-headings.
+    heading_level: int | None = None
+    # Section this element belongs to, set by hierarchy propagation (e.g. "Cap.2 › 2.1").
+    section_path: str = ""
 
 
 @dataclass
