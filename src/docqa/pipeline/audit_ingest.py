@@ -26,6 +26,7 @@ from docqa.kernel.contracts import (
     TextEmbedder,
 )
 from docqa.kernel.model import FileIngestResult, IngestResult, ParsedElement
+from docqa.pipeline.preprocess import strip_boilerplate
 
 
 class AuditIngestPipeline:
@@ -145,6 +146,7 @@ class AuditIngestPipeline:
                 per_page[futures[fut]] = fut.result()
 
         elements: list[ParsedElement] = [el for page in per_page for el in page]
+        elements = strip_boilerplate(elements)
 
         chunks = self._chunker.chunk(elements, filename=filename)
         chunks = [c for c in chunks if c.text]  # Phase 0: skip empty/figure-only chunks
