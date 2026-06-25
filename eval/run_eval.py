@@ -79,7 +79,7 @@ def _retrieval_metrics(expected: list[int], ranked_pages: list[int]) -> dict[str
     return {"page_hit": hit, "recall": recall, "mrr": mrr}
 
 
-async def evaluate(k: int, doc_filter: str | None, judge: bool) -> None:
+async def evaluate(k: int, doc_filter: str | None, judge: bool, rerank: bool = False) -> None:
     items = load_golden(doc_filter)
     if not items:
         print("No golden items (check --doc filter / golden_set.jsonl).")
@@ -88,7 +88,14 @@ async def evaluate(k: int, doc_filter: str | None, judge: bool) -> None:
     store = PgVectorChunkStore()
     embedder = Qwen3TextEmbedder()
     answerer = AnthropicAnswerer() if (judge and settings.anthropic_api_key) else None
-    pipeline = AuditSearchPipeline(embedder=embedder, store=store, answerer=answerer)
+    reranker = None
+    if rerank:
+        from docqa.adapters.rerankers.qwen3_reranker import Qwen3ChunkReranker
+
+        reranker = Qwen3ChunkReranker()
+    pipeline = AuditSearchPipeline(
+        embedder=embedder, store=store, answerer=answerer, reranker=reranker
+    )
 
     rows: list[tuple[GoldenItem, dict[str, float], str | None, list[int]]] = []
     agg = {"page_hit": 0.0, "recall": 0.0, "mrr": 0.0}
@@ -156,8 +163,9 @@ async def _main() -> None:
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--doc", type=str, default=None, help="filter to one doc_id")
     ap.add_argument("--judge", action="store_true", help="grade answers with an LLM (uses Anthropic)")
+    ap.add_argument("--rerank", action="store_true", help="apply the Qwen3 chunk reranker")
     args = ap.parse_args()
-    await evaluate(args.k, args.doc, args.judge)
+    await evaluate(args.k, args.doc, args.judge, args.rerank)
 
 
 if __name__ == "__main__":

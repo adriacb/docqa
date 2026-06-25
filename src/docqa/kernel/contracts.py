@@ -291,6 +291,24 @@ class SectionNode:
     element_ids: list[int] = field(default_factory=list)  # reading_order indices of elements
 
 
+class ChunkReranker(ABC):
+    """
+    Cross-encoder reranker for the audit text path: rescoring query↔chunk pairs
+    with a stronger model than the bi-encoder retriever. Parallel to Reranker
+    (visual path) but operates on ChunkSearchResults.
+    """
+
+    def load_model(self) -> None: ...
+    def unload_model(self) -> None: ...
+
+    @abstractmethod
+    def rerank(
+        self, query: str, results: list[ChunkSearchResult], k: int
+    ) -> list[ChunkSearchResult]:
+        """Rescore `results` against `query` and return the top `k`."""
+        ...
+
+
 class Chunker(ABC):
     """
     Groups ParsedElements into indexable Chunks.

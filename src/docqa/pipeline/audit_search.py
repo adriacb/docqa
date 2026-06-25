@@ -17,7 +17,7 @@ from typing import Protocol, runtime_checkable
 
 from loguru import logger
 
-from docqa.kernel.contracts import ChunkStore, TextEmbedder
+from docqa.kernel.contracts import ChunkReranker, ChunkStore, TextEmbedder
 from docqa.kernel.model import ChunkSearchResult, ElementType
 
 _RRF_K = 60  # Reciprocal Rank Fusion damping constant (standard default)
@@ -56,11 +56,13 @@ class AuditSearchPipeline:
         embedder: TextEmbedder,
         store: ChunkStore,
         answerer: AnswerClient | None = None,
+        reranker: ChunkReranker | None = None,
         gpu_lock: "threading.Lock | None" = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
         self._answerer = answerer
+        self._reranker = reranker
         self._gpu_lock = gpu_lock if gpu_lock is not None else threading.Lock()
 
     # ------------------------------------------------------------------ #
@@ -115,13 +117,22 @@ class AuditSearchPipeline:
             )
             timings["bm25_ms"] = _ms(t0)
 
-        fused = _rrf_fuse(dense, lexical)[:k] if lexical else dense[:k]
+        fused = _rrf_fuse(dense, lexical) if lexical else dense
+        # With a reranker, keep a wider candidate pool for it to rescore; else top-k.
+        candidates = fused[: max(k * 4, 20)] if self._reranker is not None else fused[:k]
+
+        if self._reranker is not None and candidates:
+            t0 = time.perf_counter()
+            with self._gpu_lock:
+                candidates = self._reranker.rerank(query, candidates, k)
+            timings["rerank_ms"] = _ms(t0)
+
         timings["total_ms"] = _ms(t_all)
         logger.info(
-            "Audit search → dense={} bm25={} fused→{}",
-            len(dense), len(lexical), len(fused),
+            "Audit search → dense={} bm25={} rerank={} →{}",
+            len(dense), len(lexical), self._reranker is not None, len(candidates),
         )
-        return fused, timings
+        return candidates, timings
 
     # ------------------------------------------------------------------ #
     # Answer synthesis                                                    #

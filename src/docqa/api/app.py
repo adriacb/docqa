@@ -21,6 +21,7 @@ from docqa.adapters.loaders.pdf import PdfLoader
 from docqa.adapters.parsers.cascade import CascadeParser, build_vlm_parser
 from docqa.adapters.parsers.pymupdf import PyMuPDFParser, PyMuPDFTriager
 from docqa.adapters.rerankers.argus import ArgusReranker
+from docqa.adapters.rerankers.qwen3_reranker import Qwen3ChunkReranker
 from docqa.adapters.routers.anthropic_router import AnthropicRouter
 from docqa.adapters.stores.pgvector import PgVectorStore
 from docqa.adapters.stores.pgvector_chunks import PgVectorChunkStore
@@ -113,10 +114,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         embedder=text_embedder,
         store=chunk_store,
     )
+    app.state.chunk_reranker = Qwen3ChunkReranker()  # lazy: loads VRAM on first rerank
     app.state.audit_search = AuditSearchPipeline(
         embedder=text_embedder,
         store=chunk_store,
         answerer=answerer,
+        reranker=app.state.chunk_reranker,
         gpu_lock=gpu_lock,
     )
 

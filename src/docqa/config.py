@@ -61,5 +61,11 @@ class Settings:
         default_factory=lambda: os.getenv("PADDLEOCR_VL_MODEL", "PaddleOCR-VL")
     )
 
+    # --- Audit text reranker (Phase 5) ---
+    # 0.6B keeps VRAM modest alongside the embedder; bump to -4B for quality.
+    chunk_reranker_model: str = field(
+        default_factory=lambda: os.getenv("CHUNK_RERANKER_MODEL", "Qwen/Qwen3-Reranker-0.6B")
+    )
+
 
 settings = Settings()
