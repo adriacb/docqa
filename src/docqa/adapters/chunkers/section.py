@@ -20,8 +20,9 @@ _TEXT_TYPES = (ElementType.TEXT, ElementType.TITLE, ElementType.TABLE, ElementTy
 
 
 class SectionChunker(Chunker):
-    def __init__(self, max_chars: int = 1400) -> None:
+    def __init__(self, max_chars: int = 1400, overlap_chars: int = 250) -> None:
         self._max = max_chars
+        self._overlap = overlap_chars
 
     def chunk(
         self,
@@ -69,7 +70,11 @@ class SectionChunker(Chunker):
         return groups
 
     def _split(self, els: list[ParsedElement]) -> list[list[ParsedElement]]:
-        """Split a section's elements into windows of up to max_chars."""
+        """
+        Split a section's elements into windows of up to max_chars, carrying a
+        small trailing overlap into the next window so facts at a chunk boundary
+        aren't lost to either side.
+        """
         out: list[list[ParsedElement]] = []
         cur: list[ParsedElement] = []
         n = 0
@@ -77,7 +82,16 @@ class SectionChunker(Chunker):
             t = e.text or ""
             if cur and n + len(t) > self._max:
                 out.append(cur)
-                cur, n = [], 0
+                # Seed the next window with trailing elements up to overlap_chars.
+                carry: list[ParsedElement] = []
+                cn = 0
+                for prev in reversed(cur):
+                    pt = len(prev.text or "")
+                    if cn + pt > self._overlap:
+                        break
+                    carry.insert(0, prev)
+                    cn += pt
+                cur, n = list(carry), cn
             cur.append(e)
             n += len(t)
         if cur:
