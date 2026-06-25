@@ -31,6 +31,9 @@ dependencies = [
     "pgvector>=0.4",
     "pymupdf>=1.27.2.3",
     "langdetect>=1.0.9",
+    "paddleocr>=3.7.0",
+    "paddlepaddle>=3.3.1",
+    "paddlex[ocr]==3.7.2",
 ]
 
 [[tool.uv.index]]

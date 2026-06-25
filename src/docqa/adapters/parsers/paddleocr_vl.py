@@ -60,8 +60,13 @@ class PaddleOCRVLParser(DocumentParser):
                 "PaddleOCR-VL no está instalado. Ejecuta `pip install paddleocr` "
                 "(arrastra paddlepaddle)."
             ) from exc
-        logger.info("Cargando PaddleOCR-VL ('{}')…", settings.paddleocr_vl_model)
-        self._pipeline = PaddleOCRVL(model_name=settings.paddleocr_vl_model)
+        logger.info("Cargando PaddleOCR-VL…")
+        # Defaults pull the standard PaddleOCR-VL models; override the VL model only
+        # when a non-default name is configured.
+        kwargs = {}
+        if settings.paddleocr_vl_model and settings.paddleocr_vl_model != "PaddleOCR-VL":
+            kwargs["vl_rec_model_name"] = settings.paddleocr_vl_model
+        self._pipeline = PaddleOCRVL(**kwargs)
         logger.info("PaddleOCR-VL listo.")
 
     def unload_model(self) -> None:
