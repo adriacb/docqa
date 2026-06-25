@@ -32,6 +32,7 @@ import psycopg
 from loguru import logger
 from pgvector.psycopg import register_vector
 
+from docqa.adapters.stores._lang import detect_ts_config
 from docqa.config import settings
 from docqa.kernel.contracts import ChunkStore
 from docqa.kernel.model import Chunk, ChunkSearchResult, ElementType
@@ -60,8 +61,10 @@ class PgVectorChunkStore(ChunkStore):
                 text          TEXT DEFAULT '',
                 embedding     vector({self._dim}),
                 metadata      JSONB DEFAULT '{{}}'::jsonb,
-                tsv           tsvector
+                tsv           tsvector,
+                ts_config     TEXT DEFAULT 'simple'
             );
+            ALTER TABLE chunks ADD COLUMN IF NOT EXISTS ts_config TEXT DEFAULT 'simple';
             CREATE INDEX IF NOT EXISTS idx_chunks_doc_id   ON chunks (doc_id);
             CREATE INDEX IF NOT EXISTS idx_chunks_section  ON chunks (section_path);
             CREATE INDEX IF NOT EXISTS idx_chunks_tsv      ON chunks USING gin (tsv);
@@ -72,6 +75,9 @@ class PgVectorChunkStore(ChunkStore):
     def upsert(self, chunks: list[Chunk], embeddings: list[list[float]]) -> list[str]:
         if len(chunks) != len(embeddings):
             raise ValueError("chunks y embeddings deben tener la misma longitud")
+        # Detect language once per document so BM25 stems/stopwords match the text.
+        ts_config = detect_ts_config(" ".join(c.text for c in chunks[:5]))
+        logger.info("Upsert: ts_config detectado = '{}'.", ts_config)
         ids: list[str] = []
         with self._conn.cursor() as cur:
             for chunk, emb in zip(chunks, embeddings):
@@ -83,9 +89,9 @@ class PgVectorChunkStore(ChunkStore):
                     """
                     INSERT INTO chunks
                         (id, doc_id, filename, page_first, page_last, section_path,
-                         element_types, text, embedding, metadata, tsv)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
-                            to_tsvector('spanish', %s))
+                         element_types, text, embedding, metadata, ts_config, tsv)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s,
+                            to_tsvector(%s::regconfig, %s))
                     ON CONFLICT (id) DO UPDATE SET
                         filename      = EXCLUDED.filename,
                         page_first    = EXCLUDED.page_first,
@@ -94,12 +100,14 @@ class PgVectorChunkStore(ChunkStore):
                         text          = EXCLUDED.text,
                         embedding     = EXCLUDED.embedding,
                         metadata      = EXCLUDED.metadata,
+                        ts_config     = EXCLUDED.ts_config,
                         tsv           = EXCLUDED.tsv
                     """,
                     (
                         cid, chunk.doc_id, chunk.filename, chunk.page_first, chunk.page_last,
                         chunk.section_path, chunk.element_types, chunk.text,
-                        np.array(emb, dtype=np.float32), json.dumps(chunk.metadata), chunk.text,
+                        np.array(emb, dtype=np.float32), json.dumps(chunk.metadata),
+                        ts_config, ts_config, chunk.text,
                     ),
                 )
         logger.info("Upserted {} chunks en PostgreSQL.", len(chunks))
@@ -138,16 +146,26 @@ class PgVectorChunkStore(ChunkStore):
         doc_id: str | None = None,
         section_path: str | None = None,
     ) -> list[ChunkSearchResult]:
+        cfg = self._resolve_ts_config(doc_id, query)
         where, params = self._build_filters(doc_id, section_path, None)
-        clause = "tsv @@ plainto_tsquery('spanish', %s)"
+        clause = "tsv @@ q.tsq"
         where = f"{where} AND {clause}" if where else f"WHERE {clause}"
-        params = [query, *params, query, k]
+        # BM25-style retrieval wants OR semantics (match any term, rank by ts_rank),
+        # not plainto_tsquery's AND. Convert the stemmed query's '&' to '|' and
+        # compute it once in a CTE. %s order: [cfg, cfg, query, filters..., k]
+        params = [cfg, cfg, query, *params, k]
         rows = self._conn.execute(
             f"""
+            WITH q AS (
+                SELECT to_tsquery(
+                    %s::regconfig,
+                    replace(plainto_tsquery(%s::regconfig, %s)::text, '&', '|')
+                ) AS tsq
+            )
             SELECT id, doc_id, filename, page_first, page_last, section_path,
                    element_types, text, metadata,
-                   ts_rank(tsv, plainto_tsquery('spanish', %s)) AS score
-            FROM chunks
+                   ts_rank(tsv, q.tsq) AS score
+            FROM chunks, q
             {where}
             ORDER BY score DESC
             LIMIT %s
@@ -155,6 +173,16 @@ class PgVectorChunkStore(ChunkStore):
             params,
         ).fetchall()
         return [self._row_to_result(r) for r in rows]
+
+    def _resolve_ts_config(self, doc_id: str | None, query: str) -> str:
+        """Use the document's stored config when filtering by doc; else detect from the query."""
+        if doc_id:
+            row = self._conn.execute(
+                "SELECT ts_config FROM chunks WHERE doc_id = %s LIMIT 1", (doc_id,)
+            ).fetchone()
+            if row and row[0]:
+                return row[0]
+        return detect_ts_config(query)
 
     def get_by_section(self, doc_id: str, section_path: str) -> list[ChunkSearchResult]:
         rows = self._conn.execute(
