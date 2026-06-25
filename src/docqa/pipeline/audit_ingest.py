@@ -12,10 +12,12 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from loguru import logger
 
+from docqa.config import settings
 from docqa.kernel.contracts import (
     Chunker,
     ChunkStore,
@@ -34,12 +36,19 @@ class AuditIngestPipeline:
         chunker: Chunker,
         embedder: TextEmbedder,
         store: ChunkStore,
+        parse_concurrency: int | None = None,
     ) -> None:
         self._triager = triager
         self._parser = parser
         self._chunker = chunker
         self._embedder = embedder
         self._store = store
+        # Parse pages concurrently — the VLM backbone is API/IO-bound (no GPU lock).
+        self._parse_concurrency = (
+            parse_concurrency
+            if parse_concurrency is not None
+            else settings.vlm_parser_concurrency
+        )
         self._gpu_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
@@ -117,15 +126,25 @@ class AuditIngestPipeline:
         self._store.ensure_table()
         triage = self._triager.triage(file_path)
 
-        elements: list[ParsedElement] = []
-        for page_idx, t in enumerate(triage):
-            page_num = page_idx + 1
-            page_elements = self._parser.parse_page(
-                file_path, page_num, is_scanned=t.is_scanned
-            )
+        def _parse(page_num: int, is_scanned: bool) -> list[ParsedElement]:
+            page_elements = self._parser.parse_page(file_path, page_num, is_scanned=is_scanned)
             for el in page_elements:
                 el.doc_id = doc_id  # honour caller-supplied doc_id over path stem
-            elements.extend(page_elements)
+            return page_elements
+
+        # Parse pages concurrently (bounded), then concatenate in page order so
+        # reading order across the document is preserved.
+        workers = max(1, min(self._parse_concurrency, len(triage)))
+        per_page: list[list[ParsedElement]] = [[] for _ in triage]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_parse, idx + 1, t.is_scanned): idx
+                for idx, t in enumerate(triage)
+            }
+            for fut in as_completed(futures):
+                per_page[futures[fut]] = fut.result()
+
+        elements: list[ParsedElement] = [el for page in per_page for el in page]
 
         chunks = self._chunker.chunk(elements, filename=filename)
         chunks = [c for c in chunks if c.text]  # Phase 0: skip empty/figure-only chunks

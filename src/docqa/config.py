@@ -49,6 +49,14 @@ class Settings:
         default_factory=lambda: os.getenv("VLM_PARSER_BACKBONE", "claude")
     )
     vlm_render_dpi: int = field(default_factory=lambda: int(os.getenv("VLM_RENDER_DPI", "200")))
+    # Haiku by default: full-page OCR is fast/cheap on Haiku, quality similar to Sonnet.
+    vlm_parser_model: str = field(
+        default_factory=lambda: os.getenv("VLM_PARSER_MODEL", "claude-haiku-4-5-20251001")
+    )
+    # Concurrent page parses for the (API-bound) VLM backbone. No GPU lock involved.
+    vlm_parser_concurrency: int = field(
+        default_factory=lambda: int(os.getenv("VLM_PARSER_CONCURRENCY", "6"))
+    )
     paddleocr_vl_model: str = field(
         default_factory=lambda: os.getenv("PADDLEOCR_VL_MODEL", "PaddleOCR-VL")
     )

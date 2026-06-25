@@ -43,8 +43,8 @@ _TYPE_MAP = {
 
 
 class ClaudeVisionParser(DocumentParser):
-    def __init__(self, model: str = "claude-sonnet-4-6", dpi: int = 200) -> None:
-        self._model = model
+    def __init__(self, model: str | None = None, dpi: int = 200) -> None:
+        self._model = model or settings.vlm_parser_model
         self._dpi = dpi
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
