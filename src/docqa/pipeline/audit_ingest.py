@@ -23,6 +23,8 @@ from docqa.kernel.contracts import (
     ChunkStore,
     DocumentParser,
     DocumentTriager,
+    HierarchyBuilder,
+    OutlineExtractor,
     TextEmbedder,
 )
 from docqa.kernel.model import FileIngestResult, IngestResult, ParsedElement
@@ -37,6 +39,8 @@ class AuditIngestPipeline:
         chunker: Chunker,
         embedder: TextEmbedder,
         store: ChunkStore,
+        outline_extractor: OutlineExtractor | None = None,
+        hierarchy: HierarchyBuilder | None = None,
         parse_concurrency: int | None = None,
     ) -> None:
         self._triager = triager
@@ -44,6 +48,10 @@ class AuditIngestPipeline:
         self._chunker = chunker
         self._embedder = embedder
         self._store = store
+        # Optional structure extraction (Phase 3). When the outline anchors well,
+        # elements get a real section_path; otherwise we leave it empty → flat chunks.
+        self._outline = outline_extractor
+        self._hierarchy = hierarchy
         # Parse pages concurrently — the VLM backbone is API/IO-bound (no GPU lock).
         self._parse_concurrency = (
             parse_concurrency
@@ -147,6 +155,7 @@ class AuditIngestPipeline:
 
         elements: list[ParsedElement] = [el for page in per_page for el in page]
         elements = strip_boilerplate(elements)
+        self._apply_structure(elements, filename)
 
         chunks = self._chunker.chunk(elements, filename=filename)
         chunks = [c for c in chunks if c.text]  # Phase 0: skip empty/figure-only chunks
@@ -165,3 +174,31 @@ class AuditIngestPipeline:
         self._store.upsert(chunks, embeddings)
         logger.info("{}: {} chunks indexados.", filename, len(chunks))
         return len(chunks)
+
+    def _apply_structure(self, elements: list[ParsedElement], filename: str) -> None:
+        """
+        Phase 3 quality gate: extract the outline, anchor it, and only persist
+        section_path when anchoring is good enough. Otherwise leave it empty so
+        the chunker falls back to flat (no fake structure).
+        """
+        if self._outline is None or self._hierarchy is None or not elements:
+            return
+        text = "\n".join(
+            e.text for e in sorted(elements, key=lambda e: (e.page_num, e.reading_order)) if e.text
+        )
+        outline = self._outline.extract(text)
+        if not outline:
+            logger.info("{}: sin outline → chunks flat.", filename)
+            return
+        tagged = self._outline.tag_elements(elements, outline)
+        ratio = tagged / len(outline)
+        if ratio < settings.structure_min_anchor_ratio:
+            logger.info(
+                "{}: anclaje {:.0%} < {:.0%} → flat (sin estructura fiable).",
+                filename, ratio, settings.structure_min_anchor_ratio,
+            )
+            for el in elements:
+                el.section_path = ""  # discard partial/unreliable tags
+            return
+        self._hierarchy.build(elements)  # side effect: assigns section_path via lineage
+        logger.info("{}: estructura aplicada (anclaje {:.0%}).", filename, ratio)

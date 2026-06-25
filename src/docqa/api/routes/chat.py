@@ -40,13 +40,16 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # ------------------------------------------------------------------ #
 
 _SYSTEM = """\
-Eres un asistente experto en análisis de documentos.
-Tienes acceso a una herramienta de búsqueda semántica sobre los documentos ingestados.
+Eres un asistente experto en análisis de documentos. Tienes dos herramientas:
+- search_documents: búsqueda semántica para preguntas factuales ("¿qué dice sobre X?").
+- get_section: recupera una sección/capítulo/anejo COMPLETO por su nombre, ideal para
+  "resume el capítulo 2", "dame el anejo 2 entero", "qué dice la sección 3.2".
 
 REGLAS:
-1. Antes de responder preguntas factuales, busca siempre en los documentos.
-2. Si la primera búsqueda no encuentra información relevante, intenta con una query alternativa.
-3. Cita explícitamente el documento y el número de página cuando uses información de un resultado.
+1. Para preguntas factuales, usa search_documents; si la primera búsqueda falla, reformula.
+2. Para preguntas sobre una sección/capítulo/apartado concreto, usa get_section con el
+   nombre tal como lo menciona el usuario (p.ej. "anejo 2", "capítulo 2", "3.2").
+3. Cita siempre el documento y la página al usar información de un resultado.
 4. Si no encuentras información relevante, dilo claramente.
 5. Responde en el mismo idioma que el usuario.
 """
@@ -167,6 +170,40 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
                 blocks.append(header + "\n" + body_text)
 
             return "\n\n---\n\n".join(blocks)
+
+        store = request.app.state.chunk_store
+
+        @agent.tool_plain(retries=1)
+        async def get_section(section: str) -> str:  # type: ignore[misc]
+            """Recupera el texto COMPLETO de una sección/capítulo/anejo por su nombre,
+            en orden de página. Úsalo para resumir o citar una sección entera.
+
+            Args:
+                section: Nombre de la sección tal como lo menciona el usuario
+                    (p.ej. "anejo 2", "capítulo 2", "sección 3.2").
+            """
+            import asyncio as _aio
+
+            needle = section.strip().lower()
+            # Buscar el section_path real que mejor casa, en todos los documentos.
+            best: tuple[str, str] | None = None  # (doc_id, base_path)
+            for d in await _aio.to_thread(store.list_documents):
+                for sp in await _aio.to_thread(store.get_unique_sections, d["doc_id"]):
+                    base = sp.split(" › ")[0]
+                    if needle in base.lower():
+                        if best is None or len(base) < len(best[1]):
+                            best = (d["doc_id"], base)
+            if best is None:
+                return f"No se encontró ninguna sección que coincida con «{section}»."
+
+            doc_id, base = best
+            hits = await _aio.to_thread(store.get_by_section, doc_id, base)
+            if not hits:
+                return f"La sección «{base}» no tiene contenido indexado."
+            pages = sorted({h.page_first for h in hits})
+            header = f"[1] {hits[0].filename} (pág. {pages[0]}, score=1.000)\n    Sección: {base}"
+            body = "\n\n".join(h.text for h in hits if h.text)
+            return header + "\n" + body
 
         try:
             run_result = None

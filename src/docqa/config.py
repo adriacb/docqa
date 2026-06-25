@@ -61,6 +61,13 @@ class Settings:
         default_factory=lambda: os.getenv("PADDLEOCR_VL_MODEL", "PaddleOCR-VL")
     )
 
+    # --- Audit structure (Phase 3) ---
+    # Min fraction of outline headings anchored to the text to trust the structure;
+    # below this the document is chunked flat (no fake hierarchy).
+    structure_min_anchor_ratio: float = field(
+        default_factory=lambda: float(os.getenv("STRUCTURE_MIN_ANCHOR_RATIO", "0.6"))
+    )
+
     # --- Audit text reranker (Phase 5) ---
     # 0.6B keeps VRAM modest alongside the embedder; bump to -4B for quality.
     chunk_reranker_model: str = field(

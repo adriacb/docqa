@@ -16,6 +16,7 @@ import anthropic
 from loguru import logger
 
 from docqa.config import settings
+from docqa.kernel.contracts import OutlineExtractor
 from docqa.kernel.model import ElementType, ParsedElement
 
 _MAX_CHARS = 60_000  # bound the prompt; headings are sparse so this covers long docs
@@ -37,7 +38,7 @@ def _norm(t: str) -> str:
     return " ".join((t or "").lower().split())
 
 
-class LlmOutlineExtractor:
+class LlmOutlineExtractor(OutlineExtractor):
     def __init__(self, model: str = "claude-haiku-4-5-20251001") -> None:
         self._model = model
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)

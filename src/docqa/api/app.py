@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from docqa.adapters.answerers.anthropic import AnthropicAnswerer
-from docqa.adapters.chunkers.flat import FlatChunker
+from docqa.adapters.chunkers.section import SectionChunker
 from docqa.adapters.embedders.colqwen2 import ColQwen2Embedder
 from docqa.adapters.embedders.qwen3_text import Qwen3TextEmbedder
 from docqa.adapters.extractors.anthropic_extractor import AnthropicExtractor
@@ -25,6 +25,8 @@ from docqa.adapters.rerankers.qwen3_reranker import Qwen3ChunkReranker
 from docqa.adapters.routers.anthropic_router import AnthropicRouter
 from docqa.adapters.stores.pgvector import PgVectorStore
 from docqa.adapters.stores.pgvector_chunks import PgVectorChunkStore
+from docqa.adapters.structure.hierarchy import LineageHierarchyBuilder
+from docqa.adapters.structure.llm_outline import LlmOutlineExtractor
 from docqa.api.jobs import JobStore
 from docqa.api.routes.audit import router as audit_router
 from docqa.api.routes.chat import router as chat_router
@@ -107,12 +109,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.text_embedder = text_embedder
     # Cascade: native pages → PyMuPDF, scanned pages → VLM backbone (config-selected).
     audit_parser = CascadeParser(native=PyMuPDFParser(), scanned=build_vlm_parser())
+    # Phase 3 structure: outline extraction + hierarchy, with flat fallback inside the pipeline.
+    outline = LlmOutlineExtractor() if settings.anthropic_api_key else None
     app.state.audit_ingest = AuditIngestPipeline(
         triager=PyMuPDFTriager(),
         parser=audit_parser,
-        chunker=FlatChunker(),
+        chunker=SectionChunker(),
         embedder=text_embedder,
         store=chunk_store,
+        outline_extractor=outline,
+        hierarchy=LineageHierarchyBuilder() if outline else None,
     )
     app.state.chunk_reranker = Qwen3ChunkReranker()  # lazy: loads VRAM on first rerank
     app.state.audit_search = AuditSearchPipeline(

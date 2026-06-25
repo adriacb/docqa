@@ -81,8 +81,13 @@ class PgVectorChunkStore(ChunkStore):
         ids: list[str] = []
         with self._conn.cursor() as cur:
             for chunk, emb in zip(chunks, embeddings):
+                # Content-addressed id: a section may split into several sub-chunks,
+                # so section_path alone is not unique. Idempotent on re-ingest.
                 cid = str(
-                    uuid.uuid5(uuid.NAMESPACE_URL, f"{chunk.doc_id}:{chunk.section_path}")
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"{chunk.doc_id}:{chunk.section_path}:{chunk.page_first}:{chunk.text[:80]}",
+                    )
                 )
                 ids.append(cid)
                 cur.execute(
@@ -185,17 +190,27 @@ class PgVectorChunkStore(ChunkStore):
         return detect_ts_config(query)
 
     def get_by_section(self, doc_id: str, section_path: str) -> list[ChunkSearchResult]:
+        # Prefix match: "Cap.2" returns the section and all its descendants
+        # ("Cap.2 › 2.1", …), in document order.
         rows = self._conn.execute(
             """
             SELECT id, doc_id, filename, page_first, page_last, section_path,
                    element_types, text, metadata, 0.0 AS score
             FROM chunks
-            WHERE doc_id = %s AND section_path = %s
-            ORDER BY page_first
+            WHERE doc_id = %s AND (section_path = %s OR section_path LIKE %s)
+            ORDER BY page_first, section_path
             """,
-            (doc_id, section_path),
+            (doc_id, section_path, f"{section_path} › %"),
         ).fetchall()
         return [self._row_to_result(r) for r in rows]
+
+    def get_unique_sections(self, doc_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT section_path FROM chunks WHERE doc_id = %s "
+            "AND section_path <> '' AND section_path NOT LIKE 'p%%' ORDER BY section_path",
+            (doc_id,),
+        ).fetchall()
+        return [r[0] for r in rows]
 
     def list_documents(self) -> list[dict]:
         rows = self._conn.execute(

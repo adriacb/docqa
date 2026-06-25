@@ -268,7 +268,14 @@ class ChunkStore(ABC):
     ) -> list[ChunkSearchResult]: ...
 
     @abstractmethod
-    def get_by_section(self, doc_id: str, section_path: str) -> list[ChunkSearchResult]: ...
+    def get_by_section(self, doc_id: str, section_path: str) -> list[ChunkSearchResult]:
+        """Return the section and its descendants (prefix match), in document order."""
+        ...
+
+    @abstractmethod
+    def get_unique_sections(self, doc_id: str) -> list[str]:
+        """Distinct real section paths for a doc (excludes flat 'pN' fallbacks)."""
+        ...
 
     @abstractmethod
     def list_documents(self) -> list[dict]:
@@ -330,6 +337,23 @@ class Chunker(ABC):
         Builds chunks from a document's elements.
         `sections`, when provided, lets the chunker align chunks to the section tree.
         """
+        ...
+
+
+class OutlineExtractor(ABC):
+    """
+    Extracts a document's heading outline (title + level) and anchors it back
+    onto the element stream — the generalizable structure signal for Phase 3.
+    """
+
+    @abstractmethod
+    def extract(self, text: str) -> list[dict]:
+        """Returns [{title, level}] in document order; [] when no structure."""
+        ...
+
+    @abstractmethod
+    def tag_elements(self, elements: list[ParsedElement], outline: list[dict]) -> int:
+        """Marks matched elements as TITLE+heading_level; returns count anchored."""
         ...
 
 
