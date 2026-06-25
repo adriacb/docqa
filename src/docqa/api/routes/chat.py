@@ -118,9 +118,8 @@ def _sse(payload: dict) -> str:
 async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessagesTypeAdapter
-    from docqa.pipeline.search import SearchPipeline
 
-    pipeline: SearchPipeline = _build_pipeline(request, body)
+    pipeline = _build_pipeline(request, body)
 
     history = (
         ModelMessagesTypeAdapter.validate_json(body.history_json)
@@ -142,55 +141,30 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         )
 
         k = body.k
-        use_reranker = body.use_reranker
-        docs_path = request.app.state.docs_path  # pathlib.Path al directorio de PDFs
 
         @agent.tool_plain(retries=1)
         async def search_documents(query: str, k: int = k) -> str:  # type: ignore[misc]
-            """Busca en los documentos ingestados usando búsqueda semántica.
-            Devuelve el texto completo de cada página relevante para que puedas
-            responder con el contenido real del documento.
+            """Busca en los documentos ingestados (texto nativo y escaneado) con
+            recuperación híbrida densa + léxica y reranking. Devuelve el texto del
+            fragmento relevante con su documento, página y sección para que cites.
 
             Args:
                 query: Consulta en lenguaje natural.
                 k: Número máximo de resultados (1-10).
             """
-            import fitz  # pymupdf — extracción de texto nativa
-
-            fetch_k = max(k, 10) if use_reranker else k
-            results = await pipeline.execute(query, fetch_k)
-            display = results[:k]
-
-            if not display:
+            results, _ = await pipeline.search(query, k)
+            if not results:
                 return "No se encontraron resultados relevantes para esa búsqueda."
 
             blocks = []
-            for i, r in enumerate(display, 1):
-                secciones = r.metadata.get("secciones", [])
-                sec = secciones[-1] if secciones else ""
+            for i, r in enumerate(results, 1):
                 # Formato compatible con el parser del frontend:
                 # "[N] filename (pág. X, score=Y.YYY)"
-                header = (
-                    f"[{i}] {r.filename} (pág. {r.page_num}, score={r.score:.3f})"
-                )
-                if sec:
-                    header += f"\n    Sección: {sec}"
-
-                # Extraer texto nativo con PyMuPDF (rápido, sin OCR)
-                page_text = ""
-                try:
-                    pdf_path = docs_path / r.filename
-                    with fitz.open(str(pdf_path)) as doc:
-                        page_text = doc[r.page_num - 1].get_text("text").strip()
-                except Exception as exc:
-                    logger.warning(
-                        "No se pudo extraer texto de %s pág %s: %s",
-                        r.filename, r.page_num, exc,
-                    )
-
-                blocks.append(
-                    header + "\n" + (page_text if page_text else "[Sin texto extraíble en esta página]")
-                )
+                header = f"[{i}] {r.filename} (pág. {r.page_first}, score={r.score:.3f})"
+                if r.section_path:
+                    header += f"\n    Sección: {r.section_path}"
+                body_text = r.text or r.text_snippet or "[Sin texto en este fragmento]"
+                blocks.append(header + "\n" + body_text)
 
             return "\n\n---\n\n".join(blocks)
 
@@ -272,15 +246,14 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
 
 
 def _build_pipeline(request: Request, body: ChatRequest):
-    from docqa.pipeline.search import SearchPipeline
+    """Chat retrieval runs on the audit hybrid pipeline (dense + BM25 + optional
+    Qwen3 reranker) over the chunk index — citations, multilingual, scans included."""
+    from docqa.pipeline.audit_search import AuditSearchPipeline
 
-    reranker = request.app.state.reranker if body.use_reranker else None
-    llm_router = None  # el agente ya hace el routing semántico
-
-    return SearchPipeline(
-        model=request.app.state.embedder,
-        store=request.app.state.store,
+    reranker = request.app.state.chunk_reranker if body.use_reranker else None
+    return AuditSearchPipeline(
+        embedder=request.app.state.text_embedder,
+        store=request.app.state.chunk_store,
         reranker=reranker,
-        context_expansion=body.use_context_exp,
         gpu_lock=request.app.state.gpu_lock,
     )

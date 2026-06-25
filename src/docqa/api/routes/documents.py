@@ -177,9 +177,13 @@ async def page_heatmap(
 async def page_image(doc_id: str, page_num: int, request: Request) -> Response:
     from pdf2image import convert_from_bytes
 
-    # Buscar el filename del doc en el store
+    # Buscar el filename del doc: primero en el índice visual, luego en el de chunks
+    # (auditoría) — así "ver" funciona también para documentos solo-texto.
     docs = request.app.state.store.list_documents()
     doc = next((d for d in docs if d["doc_id"] == doc_id), None)
+    if doc is None:
+        chunk_docs = request.app.state.chunk_store.list_documents()
+        doc = next((d for d in chunk_docs if d["doc_id"] == doc_id), None)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"doc_id '{doc_id}' no encontrado")
 

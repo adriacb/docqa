@@ -258,6 +258,14 @@ export interface AuditAnswerResponse {
   timings: Record<string, number>;
 }
 
+export async function uploadAudit(files: File[]): Promise<Job> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f);
+  const res = await fetch(`${BASE}/audit/upload`, { method: "POST", body: form });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 export async function ingestAudit(pdfPaths: string[], docIds?: string[]): Promise<Job> {
   const res = await fetch(`${BASE}/audit/ingest`, {
     method: "POST",

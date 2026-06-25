@@ -1,14 +1,16 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { uploadDocuments, pollJob, type Job } from "@/lib/api";
-import { Upload, CheckCircle, XCircle, Loader2, Layers, Zap, X } from "lucide-react";
+import { uploadDocuments, uploadAudit, pollJob, type Job } from "@/lib/api";
+import { Upload, CheckCircle, XCircle, Loader2, Layers, Zap, ScanSearch, X } from "lucide-react";
 import { Page, PageHeader, Card, Button, ErrorBanner, cn } from "@/components/ui";
+
+type Mode = "audit" | "simple" | "structured";
 
 export default function IngestPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [structured, setStructured] = useState(false);
+  const [mode, setMode] = useState<Mode>("audit");
   const [job, setJob] = useState<Job | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +30,8 @@ export default function IngestPage() {
     setError(null);
     setJob(null);
     try {
-      const created = await uploadDocuments(files, structured);
+      const created =
+        mode === "audit" ? await uploadAudit(files) : await uploadDocuments(files, mode === "structured");
       setJob(created);
       let j = created;
       while (j.status === "queued" || j.status === "running") {
@@ -48,23 +51,30 @@ export default function IngestPage() {
 
   return (
     <Page width="narrow">
-      <PageHeader icon={Upload} title="Ingesta" subtitle="Sube PDFs e indéxalos con ColQwen2" />
+      <PageHeader icon={Upload} title="Ingesta" subtitle="Sube PDFs e indéxalos para consultarlos en el chat" />
 
       {/* Mode selector */}
-      <div className="grid grid-cols-2 gap-3 mb-5">
+      <div className="grid grid-cols-3 gap-3 mb-5">
         <ModeCard
-          active={!structured}
-          onClick={() => setStructured(false)}
-          icon={Zap}
-          title="Simple"
-          desc="Solo embeddings ColQwen2. Rápido."
+          active={mode === "audit"}
+          onClick={() => setMode("audit")}
+          icon={ScanSearch}
+          title="Auditoría"
+          desc="Texto + escaneados (VLM). Lo que usa el chat."
         />
         <ModeCard
-          active={structured}
-          onClick={() => setStructured(true)}
+          active={mode === "simple"}
+          onClick={() => setMode("simple")}
+          icon={Zap}
+          title="Visual (ColQwen2)"
+          desc="Embeddings de imagen para Playground/heatmap."
+        />
+        <ModeCard
+          active={mode === "structured"}
+          onClick={() => setMode("structured")}
           icon={Layers}
-          title="Estructurada (HiSemRAG)"
-          desc="Extrae secciones con Claude + Context Expansion."
+          title="Estructurada"
+          desc="HiSemRAG: secciones con Claude (visual)."
         />
       </div>
 
@@ -108,14 +118,18 @@ export default function IngestPage() {
           <Button onClick={handleUpload} loading={uploading} className="w-full">
             {!uploading && <Upload size={15} />}
             {uploading
-              ? structured
+              ? mode === "structured"
                 ? "Extrayendo estructura…"
                 : "Procesando…"
-              : `Ingestar ${files.length} fichero(s) · ${structured ? "HiSemRAG" : "Simple"}`}
+              : `Ingestar ${files.length} fichero(s) · ${
+                  mode === "audit" ? "Auditoría" : mode === "structured" ? "HiSemRAG" : "Visual"
+                }`}
           </Button>
-          {structured && !uploading && (
+          {mode !== "simple" && !uploading && (
             <p className="text-xs text-faint text-center">
-              La ingesta estructurada llama a Claude por cada página — puede tardar varios minutos.
+              {mode === "audit"
+                ? "Las páginas escaneadas se transcriben con VLM (Claude) — puede tardar en documentos largos."
+                : "La ingesta estructurada llama a Claude por cada página — puede tardar varios minutos."}
             </p>
           )}
         </div>

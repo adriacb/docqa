@@ -12,9 +12,12 @@ Ingest jobs are tracked by the shared JobStore; poll status at /documents/jobs/{
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, status
+
+from docqa.config import settings
 
 from docqa.api.jobs import JobStore
 from docqa.api.schemas import (
@@ -85,6 +88,51 @@ async def _run_ingest(
 # ------------------------------------------------------------------ #
 # POST /audit/ingest                                                  #
 # ------------------------------------------------------------------ #
+
+@router.post(
+    "/upload",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=JobAcceptedResponse,
+    summary="Subir PDFs e ingestarlos en el índice de chunks (texto + escaneados)",
+)
+async def upload_audit(
+    files: list[UploadFile],
+    background_tasks: BackgroundTasks,
+    request: Request,
+) -> JobAcceptedResponse:
+    if not files:
+        raise HTTPException(status_code=422, detail="Se debe subir al menos un fichero.")
+
+    docs_path = Path(settings.docs_path)
+    docs_path.mkdir(parents=True, exist_ok=True)
+    pdf_paths: list[tuple[str, str | None]] = []
+
+    for upload in files:
+        if not upload.filename or not upload.filename.lower().endswith(".pdf"):
+            raise HTTPException(status_code=422, detail=f"'{upload.filename}' no es un PDF.")
+        content = await upload.read()
+        filename = Path(upload.filename).name
+        dest = docs_path / filename
+        for attempt in range(4):  # Windows: retry si Defender tiene el fichero abierto
+            try:
+                dest.write_bytes(content)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"No se puede escribir '{filename}': fichero en uso.",
+                    )
+                time.sleep(0.3 * (attempt + 1))
+        pdf_paths.append((str(dest), Path(filename).stem))
+
+    job_store: JobStore = request.app.state.job_store
+    job = await job_store.create()
+    background_tasks.add_task(
+        _run_ingest, job.job_id, job_store, request.app.state.audit_ingest, pdf_paths
+    )
+    return JobAcceptedResponse(job_id=job.job_id)
+
 
 @router.post(
     "/ingest",

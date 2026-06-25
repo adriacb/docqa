@@ -324,7 +324,6 @@ export default function ChatPage() {
   const [streaming, setStreaming] = useState(false);
   const [historyJson, setHistoryJson] = useState<string | undefined>();
   const [useReranker, setUseReranker] = useState(false);
-  const [useCtxExp, setUseCtxExp] = useState(true);
   const [k, setK] = useState(4);
   const [pinned, setPinned] = useState<PinnedPage | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -378,7 +377,6 @@ export default function ChatPage() {
         message: text,
         history_json: historyJson,
         use_reranker: useReranker,
-        use_context_exp: useCtxExp,
         k,
       })) {
         handleEvent(event);
@@ -394,7 +392,7 @@ export default function ChatPage() {
       inputRef.current?.focus();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input, streaming, historyJson, useReranker, useCtxExp, k]);
+  }, [input, streaming, historyJson, useReranker, k]);
 
   function handleEvent(event: ChatSSEEvent) {
     if (event.type === "text") {
@@ -492,13 +490,9 @@ export default function ChatPage() {
           </div>
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-3 text-xs text-muted bg-surface border border-line rounded-lg px-3 py-2">
-              <label className="flex items-center gap-1.5 cursor-pointer">
+              <label className="flex items-center gap-1.5 cursor-pointer" title="Reranker Qwen3 sobre los candidatos recuperados">
                 <input type="checkbox" checked={useReranker} onChange={(e) => setUseReranker(e.target.checked)} style={{ accentColor: "var(--color-accent)" }} />
-                Argus
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input type="checkbox" checked={useCtxExp} onChange={(e) => setUseCtxExp(e.target.checked)} style={{ accentColor: "var(--color-accent)" }} />
-                CtxExp
+                Reranker
               </label>
               <label className="flex items-center gap-1.5">
                 K:
