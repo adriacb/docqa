@@ -67,17 +67,20 @@ def load_golden(doc_filter: str | None) -> list[GoldenItem]:
     return items
 
 
-def _retrieval_metrics(expected: list[int], ranked_pages: list[int]) -> dict[str, float]:
+def _retrieval_metrics(expected: list[int], ranked_pages: list[int], k: int | None = None) -> dict[str, float]:
     exp = set(expected)
-    topk = set(ranked_pages)
+    topk_list = ranked_pages[:k] if k else ranked_pages
+    topk = set(topk_list)
     hit = 1.0 if exp & topk else 0.0
     recall = len(exp & topk) / len(exp) if exp else 0.0
+    # precision@k: fraction of the top-k retrieved chunks whose page is relevant
+    precision = (sum(1 for pg in topk_list if pg in exp) / len(topk_list)) if topk_list else 0.0
     mrr = 0.0
     for rank, pg in enumerate(ranked_pages, start=1):
         if pg in exp:
             mrr = 1.0 / rank
             break
-    return {"page_hit": hit, "recall": recall, "mrr": mrr}
+    return {"page_hit": hit, "recall": recall, "precision": precision, "mrr": mrr}
 
 
 def _resolve_section(store, doc_id: str, needle: str) -> str | None:
@@ -188,14 +191,93 @@ async def evaluate(k: int, doc_filter: str | None, judge: bool, rerank: bool = F
               f"non-incorrect={(judged['correct']+judged['partial'])/n:.2f})")
 
 
+# ---------------------------------------------------------------------- #
+# Ablation study: compare retrieval methods on the same golden set         #
+# ---------------------------------------------------------------------- #
+
+_ABLATION_CONFIGS = ["dense", "bm25", "hybrid", "hybrid+rerank"]
+
+
+async def ablate(k: int, doc_filter: str | None, judge: bool) -> None:
+    """Run the golden set under each retrieval config; report P/R/MRR (+ QA)."""
+    items = [it for it in load_golden(doc_filter) if it.type != "section"]
+    if not items:
+        print("No golden items.")
+        return
+
+    store = PgVectorChunkStore()
+    embedder = Qwen3TextEmbedder()
+    from docqa.adapters.rerankers.qwen3_reranker import Qwen3ChunkReranker
+
+    reranker = Qwen3ChunkReranker()  # loaded once, used only by the rerank config
+    answerer = AnthropicAnswerer() if (judge and settings.anthropic_api_key) else None
+
+    table: dict[str, dict[str, float]] = {}
+    for cfg in _ABLATION_CONFIGS:
+        rk = reranker if cfg == "hybrid+rerank" else None
+        pipe = AuditSearchPipeline(embedder=embedder, store=store, answerer=answerer, reranker=rk)
+        agg = {"page_hit": 0.0, "precision": 0.0, "recall": 0.0, "mrr": 0.0}
+        judged = {"correct": 0, "partial": 0, "incorrect": 0}
+        for it in items:
+            if cfg == "bm25":
+                hits = await asyncio.to_thread(
+                    store.search_bm25, it.question, k, doc_id=it.doc_id
+                )
+                pages = [h.page_first for h in hits]
+            else:
+                results, _ = await pipe.search(
+                    it.question, k, doc_id=it.doc_id, use_bm25=(cfg != "dense")
+                )
+                pages = [r.page_first for r in results]
+            m = _retrieval_metrics(it.expected_pages, pages, k)
+            for key in agg:
+                agg[key] += m[key]
+            if answerer is not None:
+                ans = await pipe.answer(it.question, k, doc_id=it.doc_id)
+                raw = await asyncio.to_thread(
+                    answerer.generate,
+                    _JUDGE_PROMPT.format(question=it.question, expected=it.expected_answer, actual=ans.answer),
+                    256,
+                )
+                try:
+                    v = json.loads(raw[raw.find("{"): raw.rfind("}") + 1]).get("verdict", "?")
+                except Exception:
+                    v = "?"
+                if v in judged:
+                    judged[v] += 1
+        n = len(items)
+        row = {key: agg[key] / n for key in agg}
+        if answerer is not None:
+            row["qa"] = (judged["correct"] + 0.5 * judged["partial"]) / n
+        table[cfg] = row
+
+    # ---- report ----
+    bar = "-" * 72
+    qa_col = "    QA" if answerer else ""
+    print(f"\nAblation study | {len(items)} questions | k={k}\n" + bar)
+    print(f"{'config':<18}{'hit':>6}{'prec':>7}{'recall':>8}{'mrr':>6}{qa_col}")
+    print(bar)
+    for cfg, r in table.items():
+        line = f"{cfg:<18}{r['page_hit']:>6.2f}{r['precision']:>7.2f}{r['recall']:>8.2f}{r['mrr']:>6.2f}"
+        if answerer:
+            line += f"{r['qa']:>6.2f}"
+        print(line)
+    print(bar)
+    print("hit=page-hit@k · prec=precision@k · QA=correct+0.5*partial (LLM judge)")
+
+
 async def _main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--doc", type=str, default=None, help="filter to one doc_id")
     ap.add_argument("--judge", action="store_true", help="grade answers with an LLM (uses Anthropic)")
     ap.add_argument("--rerank", action="store_true", help="apply the Qwen3 chunk reranker")
+    ap.add_argument("--ablate", action="store_true", help="ablation study across retrieval configs")
     args = ap.parse_args()
-    await evaluate(args.k, args.doc, args.judge, args.rerank)
+    if args.ablate:
+        await ablate(args.k, args.doc, args.judge)
+    else:
+        await evaluate(args.k, args.doc, args.judge, args.rerank)
 
 
 if __name__ == "__main__":
