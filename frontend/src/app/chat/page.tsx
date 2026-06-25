@@ -192,7 +192,10 @@ function ErrorBlock({ detail, traceback }: { detail: string; traceback?: string 
 
 function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, query: string) => void }) {
   const [open, setOpen] = useState(false);
-  const searchQuery = String(tc.args.query ?? "");
+  const isSection = tc.tool === "get_section";
+  const searchQuery = String(tc.args.section ?? tc.args.query ?? "");
+  const verbRunning = isSection ? "Leyendo sección" : "Buscando…";
+  const verbDone = isSection ? "Sección" : "Buscó";
 
   return (
     <div className="my-1.5 rounded-xl border border-line bg-surface-2 overflow-hidden text-sm">
@@ -206,7 +209,7 @@ function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, q
           <CheckCircle2 size={13} className="text-ok flex-shrink-0" />
         )}
         <div className="flex-1 min-w-0 flex items-baseline gap-1.5 overflow-hidden">
-          <span className="text-faint text-xs flex-shrink-0">{tc.status === "running" ? "Buscando…" : "Buscó"}</span>
+          <span className="text-faint text-xs flex-shrink-0">{tc.status === "running" ? verbRunning : verbDone}</span>
           <span className="text-muted text-xs italic truncate">&ldquo;{searchQuery}&rdquo;</span>
         </div>
         {tc.status === "done" && (
