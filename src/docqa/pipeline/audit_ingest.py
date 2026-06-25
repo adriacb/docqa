@@ -19,6 +19,7 @@ from loguru import logger
 
 from docqa.config import settings
 from docqa.kernel.contracts import (
+    ChartDescriber,
     Chunker,
     ChunkStore,
     DocumentParser,
@@ -41,6 +42,7 @@ class AuditIngestPipeline:
         store: ChunkStore,
         outline_extractor: OutlineExtractor | None = None,
         hierarchy: HierarchyBuilder | None = None,
+        describer: ChartDescriber | None = None,
         parse_concurrency: int | None = None,
     ) -> None:
         self._triager = triager
@@ -48,6 +50,7 @@ class AuditIngestPipeline:
         self._chunker = chunker
         self._embedder = embedder
         self._store = store
+        self._describer = describer  # Phase 2: describe figures when present (opt-in)
         # Optional structure extraction (Phase 3). When the outline anchors well,
         # elements get a real section_path; otherwise we leave it empty → flat chunks.
         self._outline = outline_extractor
@@ -155,6 +158,7 @@ class AuditIngestPipeline:
 
         elements: list[ParsedElement] = [el for page in per_page for el in page]
         elements = strip_boilerplate(elements)
+        self._describe_figures(elements, file_path)
         self._apply_structure(elements, filename)
 
         chunks = self._chunker.chunk(elements, filename=filename)
@@ -174,6 +178,34 @@ class AuditIngestPipeline:
         self._store.upsert(chunks, embeddings)
         logger.info("{}: {} chunks indexados.", filename, len(chunks))
         return len(chunks)
+
+    def _describe_figures(self, elements: list[ParsedElement], file_path: str) -> None:
+        """Phase 2 (opt-in): turn FIGURE elements into retrievable text via a VLM."""
+        if self._describer is None:
+            return
+        from docqa.adapters.parsers._render import render_crop
+        from docqa.kernel.model import ElementType
+
+        figures = [e for e in elements if e.element_type == ElementType.FIGURE and not e.text]
+        if not figures:
+            return
+
+        def _describe(el: ParsedElement) -> None:
+            try:
+                crop = render_crop(file_path, el.page_num, el.bbox, dpi=settings.vlm_render_dpi)
+                res = self._describer.describe(crop)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Descripción de figura falló (pág.{}): {}", el.page_num, exc)
+                return
+            parts = [res.get("description", "")]
+            if res.get("extracted_data"):
+                parts.append(f"Datos:\n{res['extracted_data']}")
+            el.text = "\n".join(p for p in parts if p).strip()
+
+        workers = max(1, min(self._parse_concurrency, len(figures)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(_describe, figures))
+        logger.info("Descritas {} figuras.", sum(1 for f in figures if f.text))
 
     def _apply_structure(self, elements: list[ParsedElement], filename: str) -> None:
         """

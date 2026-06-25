@@ -36,6 +36,17 @@ def render_page(file_path: str, page_num: int, dpi: int = 200) -> RenderedPage:
     return RenderedPage(image=img, width_pt=rect.width, height_pt=rect.height, png_bytes=png)
 
 
+def render_crop(file_path: str, page_num: int, bbox: BBox, dpi: int = 200) -> bytes:
+    """Rasterize just the bbox region (PDF points) of a page → PNG bytes."""
+    rect = fitz.Rect(bbox.x0, bbox.y0, bbox.x1, bbox.y1)
+    with fitz.open(file_path) as doc:
+        page = doc[page_num - 1]
+        # Guard against degenerate/full-page boxes spilling outside the page.
+        rect = rect & page.rect if not rect.is_empty else page.rect
+        pix = page.get_pixmap(dpi=dpi, clip=rect, alpha=False)
+        return pix.tobytes("png")
+
+
 def norm_bbox_to_points(
     bbox: tuple[float, float, float, float],
     page_width_pt: float,

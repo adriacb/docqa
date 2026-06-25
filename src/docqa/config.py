@@ -61,6 +61,13 @@ class Settings:
         default_factory=lambda: os.getenv("PADDLEOCR_VL_MODEL", "PaddleOCR-VL")
     )
 
+    # --- Audit figure description (Phase 2) ---
+    # Opt-in: describe FIGURE elements with a VLM so charts become retrievable.
+    # Off by default — adds one VLM call per figure.
+    audit_describe_figures: bool = field(
+        default_factory=lambda: os.getenv("AUDIT_DESCRIBE_FIGURES", "false").lower() == "true"
+    )
+
     # --- Audit structure (Phase 3) ---
     # Min fraction of outline headings anchored to the text to trust the structure;
     # below this the document is chunked flat (no fake hierarchy).

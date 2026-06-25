@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from docqa.adapters.answerers.anthropic import AnthropicAnswerer
 from docqa.adapters.chunkers.section import SectionChunker
+from docqa.adapters.describers.claude_chart import ClaudeChartDescriber
 from docqa.adapters.embedders.colqwen2 import ColQwen2Embedder
 from docqa.adapters.embedders.qwen3_text import Qwen3TextEmbedder
 from docqa.adapters.extractors.anthropic_extractor import AnthropicExtractor
@@ -111,6 +112,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     audit_parser = CascadeParser(native=PyMuPDFParser(), scanned=build_vlm_parser())
     # Phase 3 structure: outline extraction + hierarchy, with flat fallback inside the pipeline.
     outline = LlmOutlineExtractor() if settings.anthropic_api_key else None
+    # Phase 2 figure description: opt-in via AUDIT_DESCRIBE_FIGURES.
+    describer = (
+        ClaudeChartDescriber()
+        if settings.audit_describe_figures and settings.anthropic_api_key
+        else None
+    )
     app.state.audit_ingest = AuditIngestPipeline(
         triager=PyMuPDFTriager(),
         parser=audit_parser,
@@ -119,6 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store=chunk_store,
         outline_extractor=outline,
         hierarchy=LineageHierarchyBuilder() if outline else None,
+        describer=describer,
     )
     app.state.chunk_reranker = Qwen3ChunkReranker()  # lazy: loads VRAM on first rerank
     app.state.audit_search = AuditSearchPipeline(

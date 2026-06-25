@@ -14,7 +14,9 @@ from __future__ import annotations
 from docqa.kernel.contracts import Chunker, SectionNode
 from docqa.kernel.model import Chunk, ElementType, ParsedElement
 
-_TEXT_TYPES = (ElementType.TEXT, ElementType.TITLE, ElementType.TABLE)
+# FIGURE included so described charts (Phase 2) become retrievable; empty
+# figures contribute nothing and are filtered by the text check.
+_TEXT_TYPES = (ElementType.TEXT, ElementType.TITLE, ElementType.TABLE, ElementType.FIGURE)
 
 
 class SectionChunker(Chunker):
