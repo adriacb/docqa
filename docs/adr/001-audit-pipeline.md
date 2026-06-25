@@ -92,3 +92,30 @@ Do **not** start a new phase before the previous one fails on a measurable crite
 - Existing adapters (`ColQwen2Embedder`, `PgVectorStore`, etc.) do **not** need modification for Phase 0.
 - A new pgvector table (`chunks`) will be added alongside the existing pages table in `PgVectorStore`.
 - The `AuditIngestPipeline` is a separate use case — it does not touch `IngestPipeline`.
+
+---
+
+## Status (implemented)
+
+Pipeline end to end: `triage → cascade parse (PyMuPDF native / VLM scanned) →
+boilerplate strip → figure description (opt-in) → outline + lineage (quality
+gated) → section chunking with overlap → dense + multilingual BM25 → RRF →
+Qwen3 reranker → cited answer`. The chat agent drives it with `search_documents`
+(semantic) and `get_section` (structural).
+
+| Phase | State |
+|-------|-------|
+| 0 — native text + chunks + hybrid + citation | ✅ |
+| 1 — VLM backbone for scans (ClaudeVision validated; PaddleOCR-VL built, runtime-pending) | ✅ |
+| 2 — figure/chart description (opt-in `AUDIT_DESCRIBE_FIGURES`) | ✅ |
+| 3 — outline → lineage → section_path, quality-gated to flat; structural retrieval | ✅ |
+| 5 — Qwen3 reranker + multilingual BM25 + golden-set eval | ✅ |
+| 4 — visual retrieval for the text path | not needed so far |
+
+**Measured baseline** (golden set, 18 questions over a native CV, a native
+Spanish convocatoria and a scanned English book; k=3 + reranker): page-hit
+**0.94**, MRR **0.89**. Structural `get_section` returns full section spans
+(TRIBUNAL pp.6-9, ANEJO 2 pp.22-31). The sole miss is a two-column table
+linearized as text (`bde-anejo2-parcial`) — needs structured table extraction,
+not chunking. The quality gate sends weak-signal docs (scanned book, 48% anchor)
+to flat rather than persisting a wrong tree.
