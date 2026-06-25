@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { listDocuments, deleteDocument, type Document } from "@/lib/api";
-import { Trash2, RefreshCw, FileText, BookOpen } from "lucide-react";
-import { Page, PageHeader, Card, Button, EmptyState, ErrorBanner } from "@/components/ui";
+import { listAuditDocuments, deleteAuditDocument, type AuditDocument } from "@/lib/api";
+import { Trash2, RefreshCw, FileText, BookOpen, ListTree } from "lucide-react";
+import { Page, PageHeader, Card, Button, EmptyState, ErrorBanner, Badge } from "@/components/ui";
 
 export default function DocumentsPage() {
-  const [docs, setDocs] = useState<Document[]>([]);
+  const [docs, setDocs] = useState<AuditDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +15,7 @@ export default function DocumentsPage() {
     setLoading(true);
     setError(null);
     try {
-      setDocs(await listDocuments());
+      setDocs(await listAuditDocuments());
     } catch (err) {
       setError(String(err));
     } finally {
@@ -31,7 +31,7 @@ export default function DocumentsPage() {
     if (!confirm(`¿Eliminar "${docId}" del índice?`)) return;
     setDeleting(docId);
     try {
-      await deleteDocument(docId);
+      await deleteAuditDocument(docId);
       setDocs((prev) => prev.filter((d) => d.doc_id !== docId));
     } catch (err) {
       setError(String(err));
@@ -47,7 +47,7 @@ export default function DocumentsPage() {
       <PageHeader
         icon={BookOpen}
         title="Documentos"
-        subtitle={`${docs.length} documentos · ${totalPages} páginas indexadas`}
+        subtitle={`${docs.length} documentos · ${totalPages} páginas · índice que consulta el chat`}
         actions={
           <Button variant="ghost" size="sm" onClick={load} loading={loading}>
             {!loading && <RefreshCw size={14} />} Actualizar
@@ -64,7 +64,7 @@ export default function DocumentsPage() {
           ))}
         </div>
       ) : docs.length === 0 ? (
-        <EmptyState icon={FileText} title="No hay documentos ingestados" hint="Súbelos desde la pestaña Ingesta" />
+        <EmptyState icon={FileText} title="No hay documentos ingestados" hint="Súbelos desde Ingesta (modo Auditoría)" />
       ) : (
         <div className="space-y-2">
           {docs.map((doc) => (
@@ -78,9 +78,18 @@ export default function DocumentsPage() {
               <div className="flex-1 min-w-0">
                 <p className="text-sm text-fg truncate">{doc.filename}</p>
                 <p className="text-xs text-faint">
-                  {doc.page_count} páginas · <span className="font-mono">{doc.doc_id}</span>
+                  {doc.page_count} págs · {doc.chunk_count} chunks · <span className="font-mono">{doc.doc_id}</span>
                 </p>
               </div>
+              {doc.section_count > 0 ? (
+                <Badge tone="accent" className="flex-shrink-0">
+                  <ListTree size={11} /> {doc.section_count} secciones
+                </Badge>
+              ) : (
+                <Badge tone="neutral" className="flex-shrink-0">
+                  plano
+                </Badge>
+              )}
               <button
                 onClick={() => handleDelete(doc.doc_id)}
                 disabled={deleting === doc.doc_id}

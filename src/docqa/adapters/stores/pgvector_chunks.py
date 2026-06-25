@@ -216,14 +216,23 @@ class PgVectorChunkStore(ChunkStore):
         rows = self._conn.execute(
             """
             SELECT doc_id, filename, COUNT(*) AS chunk_count,
-                   COALESCE(MAX(page_last), 0) AS page_count
+                   COALESCE(MAX(page_last), 0) AS page_count,
+                   COUNT(DISTINCT section_path) FILTER (
+                       WHERE section_path <> '' AND section_path NOT LIKE 'p%'
+                   ) AS section_count
             FROM chunks
             GROUP BY doc_id, filename
             ORDER BY doc_id
             """
         ).fetchall()
         return [
-            {"doc_id": r[0], "filename": r[1], "chunk_count": r[2], "page_count": r[3]}
+            {
+                "doc_id": r[0],
+                "filename": r[1],
+                "chunk_count": r[2],
+                "page_count": r[3],
+                "section_count": r[4],
+            }
             for r in rows
         ]
 

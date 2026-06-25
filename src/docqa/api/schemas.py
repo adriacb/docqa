@@ -149,6 +149,7 @@ class AuditDocumentSchema(BaseModel):
     filename: str
     chunk_count: int
     page_count: int
+    section_count: int = 0
 
 
 class ChunkResultSchema(BaseModel):

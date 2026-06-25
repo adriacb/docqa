@@ -51,6 +51,7 @@ class GoldenItem:
     expected_pages: list[int]
     expected_answer: str
     notes: str | None = None
+    section: str | None = None  # for type == "section": the section name to resolve
 
 
 def load_golden(doc_filter: str | None) -> list[GoldenItem]:
@@ -79,6 +80,31 @@ def _retrieval_metrics(expected: list[int], ranked_pages: list[int]) -> dict[str
     return {"page_hit": hit, "recall": recall, "mrr": mrr}
 
 
+def _resolve_section(store, doc_id: str, needle: str) -> str | None:
+    """Mirror the chat get_section tool: shortest section base path containing the term."""
+    needle = needle.strip().lower()
+    best: str | None = None
+    for sp in store.get_unique_sections(doc_id):
+        base = sp.split(" › ")[0]
+        if needle in base.lower() and (best is None or len(base) < len(best)):
+            best = base
+    return best
+
+
+def _section_metrics(store, it: "GoldenItem") -> tuple[dict[str, float], list[int]]:
+    base = _resolve_section(store, it.doc_id, it.section or it.question)
+    if base is None:
+        return {"page_hit": 0.0, "recall": 0.0, "mrr": 0.0}, []
+    hits = store.get_by_section(it.doc_id, base)
+    pages = sorted({h.page_first for h in hits})
+    exp = set(it.expected_pages)
+    got = set(pages)
+    recall = len(exp & got) / len(exp) if exp else 0.0
+    # precision-ish: fraction of returned pages that were expected (over-reach penalty)
+    prec = len(exp & got) / len(got) if got else 0.0
+    return {"page_hit": 1.0 if exp & got else 0.0, "recall": recall, "mrr": prec}, pages
+
+
 async def evaluate(k: int, doc_filter: str | None, judge: bool, rerank: bool = False) -> None:
     items = load_golden(doc_filter)
     if not items:
@@ -102,14 +128,18 @@ async def evaluate(k: int, doc_filter: str | None, judge: bool, rerank: bool = F
     judged = {"correct": 0, "partial": 0, "incorrect": 0}
 
     for it in items:
-        results, _ = await pipeline.search(it.question, k, doc_id=it.doc_id)
-        ranked_pages = [r.page_first for r in results]
-        m = _retrieval_metrics(it.expected_pages, ranked_pages)
+        if it.type == "section":
+            # Structural retrieval via get_section resolution (mrr column = precision).
+            m, ranked_pages = _section_metrics(store, it)
+        else:
+            results, _ = await pipeline.search(it.question, k, doc_id=it.doc_id)
+            ranked_pages = [r.page_first for r in results]
+            m = _retrieval_metrics(it.expected_pages, ranked_pages)
         for key in agg:
             agg[key] += m[key]
 
         verdict = None
-        if answerer is not None:
+        if it.type != "section" and answerer is not None:
             ans = await pipeline.answer(it.question, k, doc_id=it.doc_id)
             raw = await asyncio.to_thread(
                 answerer.generate,

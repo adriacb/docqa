@@ -230,6 +230,7 @@ export interface AuditDocument {
   filename: string;
   chunk_count: number;
   page_count: number;
+  section_count: number;
 }
 
 export interface ChunkResult {
