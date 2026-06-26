@@ -26,11 +26,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic_ai import Agent, AgentRunResultEvent, FunctionToolCallEvent, FunctionToolResultEvent, PartDeltaEvent, PartStartEvent, TextPartDelta
-from pydantic_ai.messages import TextPart
+from pydantic_ai.messages import BuiltinToolCallEvent, BuiltinToolResultEvent, TextPart
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from docqa.api import chat_skills
 from docqa.config import settings
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -100,9 +101,16 @@ def get_agent() -> "Agent[_Deps, str]":
 class ChatRequest(BaseModel):
     message: str
     history_json: str | None = None  # serialized ModelMessages
-    use_reranker: bool = False
+    skills: list[str] = []  # enabled agent skills (e.g. ["web", "reranker"])
+    use_reranker: bool = False  # legacy; merged into skills
     use_context_exp: bool = True
     k: int = 4
+
+    def enabled_skills(self) -> set[str]:
+        ids = set(self.skills)
+        if self.use_reranker:
+            ids.add("reranker")
+        return ids
 
 
 # ------------------------------------------------------------------ #
@@ -122,7 +130,10 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessagesTypeAdapter
 
-    pipeline = _build_pipeline(request, body)
+    enabled = body.enabled_skills()
+    builtin_tools, prompt_addendum, use_reranker = chat_skills.resolve(enabled)
+    pipeline = _build_pipeline(request, use_reranker)
+    system_prompt = _SYSTEM + ("\n\n" + prompt_addendum if prompt_addendum else "")
 
     history = (
         ModelMessagesTypeAdapter.validate_json(body.history_json)
@@ -131,7 +142,8 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
     )
 
     async def generate():
-        # Build agent dynamically so the tool has access to pipeline + settings
+        # Build agent dynamically so the tool has access to pipeline + settings,
+        # and so enabled skills contribute their provider-native builtin tools.
         agent = Agent(
             model=AnthropicModel(
                 "claude-sonnet-4-6",
@@ -139,7 +151,8 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
             ),
             deps_type=_Deps,
             output_type=str,
-            system_prompt=_SYSTEM,
+            system_prompt=system_prompt,
+            builtin_tools=builtin_tools,
             retries=2,
         )
 
@@ -256,6 +269,36 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
                             "elapsed_s": round(elapsed, 2),
                         })
 
+                    elif isinstance(event, BuiltinToolCallEvent):
+                        # Server-side web tools (web_search / web_fetch) executed by Anthropic.
+                        call_id = event.part.tool_call_id
+                        tool_call_times[call_id] = time.perf_counter()
+                        args = event.part.args
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = {"query": args}
+                        yield _sse({
+                            "type": "tool_call",
+                            "tool": event.part.tool_name,
+                            "args": args or {},
+                            "call_id": call_id,
+                        })
+
+                    elif isinstance(event, BuiltinToolResultEvent):
+                        call_id = event.result.tool_call_id
+                        elapsed = time.perf_counter() - tool_call_times.get(call_id, t_start)
+                        content = event.result.content
+                        if not isinstance(content, str):
+                            content = str(content)
+                        yield _sse({
+                            "type": "tool_result",
+                            "content": content,
+                            "call_id": call_id,
+                            "elapsed_s": round(elapsed, 2),
+                        })
+
             total_s = round(time.perf_counter() - t_start, 2)
             if run_result is not None:
                 new_messages = run_result.all_messages()
@@ -282,15 +325,23 @@ async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
     )
 
 
-def _build_pipeline(request: Request, body: ChatRequest):
+def _build_pipeline(request: Request, use_reranker: bool):
     """Chat retrieval runs on the audit hybrid pipeline (dense + BM25 + optional
     Qwen3 reranker) over the chunk index — citations, multilingual, scans included."""
     from docqa.pipeline.audit_search import AuditSearchPipeline
 
-    reranker = request.app.state.chunk_reranker if body.use_reranker else None
+    reranker = request.app.state.chunk_reranker if use_reranker else None
     return AuditSearchPipeline(
         embedder=request.app.state.text_embedder,
         store=request.app.state.chunk_store,
         reranker=reranker,
         gpu_lock=request.app.state.gpu_lock,
     )
+
+
+@router.get("/skills", summary="Skills (capacidades) activables del agente de chat")
+async def list_skills() -> list[dict]:
+    return [
+        {"id": s.id, "label": s.label, "description": s.description, "default_on": s.default_on}
+        for s in chat_skills.SKILLS.values()
+    ]

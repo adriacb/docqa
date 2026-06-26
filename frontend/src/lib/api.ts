@@ -110,9 +110,23 @@ export type ChatSSEEvent =
 export interface ChatParams {
   message: string;
   history_json?: string;
+  skills?: string[];
   use_reranker?: boolean;
   use_context_exp?: boolean;
   k?: number;
+}
+
+export interface ChatSkill {
+  id: string;
+  label: string;
+  description: string;
+  default_on: boolean;
+}
+
+export async function fetchChatSkills(): Promise<ChatSkill[]> {
+  const res = await fetch(`${BASE}/chat/skills`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
 }
 
 export async function* streamChat(

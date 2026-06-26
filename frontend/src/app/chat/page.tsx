@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { streamChat, pageImageUrl, type ChatSSEEvent } from "@/lib/api";
+import { streamChat, fetchChatSkills, pageImageUrl, type ChatSSEEvent, type ChatSkill } from "@/lib/api";
 import { useChatSessions, type SavedChatSession } from "@/lib/storage";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -22,6 +22,7 @@ import {
   Square,
   Copy,
   Check,
+  Globe,
 } from "lucide-react";
 import PageLightbox from "@/components/PageLightbox";
 import { ScorePill, cn } from "@/components/ui";
@@ -222,9 +223,18 @@ function CopyButton({ text }: { text: string }) {
 function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, query: string) => void }) {
   const [open, setOpen] = useState(false);
   const isSection = tc.tool === "get_section";
-  const searchQuery = String(tc.args.section ?? tc.args.query ?? "");
-  const verbRunning = isSection ? "Leyendo sección" : "Buscando…";
-  const verbDone = isSection ? "Sección" : "Buscó";
+  const isWebSearch = tc.tool === "web_search";
+  const isWebFetch = tc.tool === "web_fetch";
+  const isWeb = isWebSearch || isWebFetch;
+  const searchQuery = String(tc.args.section ?? tc.args.query ?? tc.args.url ?? "");
+  const verbRunning = isWebSearch
+    ? "Buscando en la web…"
+    : isWebFetch
+    ? "Leyendo página…"
+    : isSection
+    ? "Leyendo sección"
+    : "Buscando…";
+  const verbDone = isWebSearch ? "Web" : isWebFetch ? "Página" : isSection ? "Sección" : "Buscó";
 
   return (
     <div className="my-1.5 rounded-xl border border-line bg-surface-2 overflow-hidden text-sm">
@@ -243,9 +253,11 @@ function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, q
         </div>
         {tc.status === "done" && (
           <span className="text-[11px] text-faint flex-shrink-0 flex items-center gap-1.5">
-            <span>
-              {tc.results?.length ?? 0} doc{tc.results?.length !== 1 ? "s" : ""}
-            </span>
+            {!isWeb && (
+              <span>
+                {tc.results?.length ?? 0} doc{tc.results?.length !== 1 ? "s" : ""}
+              </span>
+            )}
             {tc.elapsed_s !== undefined && <span className="text-faint/60">{tc.elapsed_s}s</span>}
           </span>
         )}
@@ -253,7 +265,15 @@ function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, q
           (open ? <ChevronUp size={12} className="text-faint" /> : <ChevronDown size={12} className="text-faint" />)}
       </button>
 
-      {tc.status === "done" && open && (
+      {tc.status === "done" && open && isWeb && (
+        <div className="border-t border-line p-3">
+          <p className="text-[11px] text-faint leading-relaxed whitespace-pre-wrap line-clamp-[12]">
+            {tc.rawResult?.slice(0, 1200) || "Sin contenido."}
+          </p>
+        </div>
+      )}
+
+      {tc.status === "done" && open && !isWeb && (
         <div className="border-t border-line">
           {tc.results && tc.results.length > 0 ? (
             <ul className="divide-y divide-line/50">
@@ -355,7 +375,8 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [historyJson, setHistoryJson] = useState<string | undefined>();
-  const [useReranker, setUseReranker] = useState(false);
+  const [skills, setSkills] = useState<ChatSkill[]>([]);
+  const [enabledSkills, setEnabledSkills] = useState<Set<string>>(new Set());
   const [k, setK] = useState(4);
   const [pinned, setPinned] = useState<PinnedPage | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -378,6 +399,24 @@ export default function ChatPage() {
     const el = scrollRef.current;
     if (!el) return;
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  // Load the agent's toggleable skills (web, reranker, …) from the backend registry.
+  useEffect(() => {
+    fetchChatSkills()
+      .then((s) => {
+        setSkills(s);
+        setEnabledSkills(new Set(s.filter((x) => x.default_on).map((x) => x.id)));
+      })
+      .catch(() => {});
+  }, []);
+
+  const toggleSkill = useCallback((id: string) => {
+    setEnabledSkills((prev) => {
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
   }, []);
 
   // persist session whenever a message turn completes
@@ -419,7 +458,7 @@ export default function ChatPage() {
     ]);
     try {
       for await (const event of streamChat(
-        { message: text, history_json: historyJson, use_reranker: useReranker, k },
+        { message: text, history_json: historyJson, skills: [...enabledSkills], k },
         controller.signal
       )) {
         handleEvent(event);
@@ -441,7 +480,7 @@ export default function ChatPage() {
       setStreaming(false);
       inputRef.current?.focus();
     }
-  }, [input, streaming, historyJson, useReranker, k]);
+  }, [input, streaming, historyJson, enabledSkills, k]);
 
   const stopStreaming = useCallback(() => {
     abortRef.current?.abort();
@@ -542,12 +581,27 @@ export default function ChatPage() {
             <p className="text-xs text-faint mt-0.5">Agente ReAct — busca automáticamente cuando lo necesita</p>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-3 text-xs text-muted bg-surface border border-line rounded-lg px-3 py-2">
-              <label className="flex items-center gap-1.5 cursor-pointer" title="Reranker Qwen3 sobre los candidatos recuperados">
-                <input type="checkbox" checked={useReranker} onChange={(e) => setUseReranker(e.target.checked)} style={{ accentColor: "var(--color-accent)" }} />
-                Reranker
-              </label>
-              <label className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2 text-xs text-muted bg-surface border border-line rounded-lg px-2.5 py-1.5">
+              {skills.map((s) => {
+                const on = enabledSkills.has(s.id);
+                const Icon = s.id === "web" ? Globe : Layers;
+                return (
+                  <button
+                    key={s.id}
+                    onClick={() => toggleSkill(s.id)}
+                    title={s.description}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-md px-2 py-1 border transition-colors",
+                      on
+                        ? "border-accent/50 bg-accent-soft text-accent-hi"
+                        : "border-transparent text-muted hover:text-fg"
+                    )}
+                  >
+                    <Icon size={12} /> {s.label}
+                  </button>
+                );
+              })}
+              <label className="flex items-center gap-1.5 pl-1">
                 K:
                 <input
                   type="number"
