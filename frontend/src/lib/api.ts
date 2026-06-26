@@ -115,11 +115,15 @@ export interface ChatParams {
   k?: number;
 }
 
-export async function* streamChat(params: ChatParams): AsyncGenerator<ChatSSEEvent> {
+export async function* streamChat(
+  params: ChatParams,
+  signal?: AbortSignal
+): AsyncGenerator<ChatSSEEvent> {
   const res = await fetch(`${BASE}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
+    signal,
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
 
@@ -331,7 +335,129 @@ export async function listAuditDocuments(): Promise<AuditDocument[]> {
   return res.json();
 }
 
+export async function listAuditSections(docId: string): Promise<string[]> {
+  const res = await fetch(`${BASE}/audit/documents/${encodeURIComponent(docId)}/sections`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 export async function deleteAuditDocument(docId: string): Promise<void> {
   const res = await fetch(`${BASE}/audit/${encodeURIComponent(docId)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await res.text());
+}
+
+// ------------------------------------------------------------------ //
+// Evaluation (golden-set metrics over all retrieval methods)          //
+// ------------------------------------------------------------------ //
+
+export const EVAL_METHODS = [
+  "dense",
+  "bm25",
+  "hybrid",
+  "hybrid+rerank",
+  "visual",
+  "visual+argus",
+  "get_section",
+] as const;
+export type EvalMethod = (typeof EVAL_METHODS)[number];
+
+export interface EvalGoldenItem {
+  id: string;
+  type: string;
+  doc_id: string;
+  question: string;
+  expected_pages: number[];
+  expected_answer: string;
+  notes?: string | null;
+  section?: string | null;
+}
+
+export interface EvalQuestion {
+  id: string;
+  doc_id: string;
+  question: string;
+  expected_pages: number[];
+  type: string;
+  section?: string | null;
+  expected_answer?: string;
+}
+
+export interface EvalRetrievedItem {
+  doc_id: string;
+  filename: string;
+  page: number;
+  page_last?: number | null;
+  score: number;
+  section_path: string;
+  text_snippet: string;
+  kind: "chunk" | "page" | "section";
+  relevant: boolean;
+}
+
+export interface EvalMetrics {
+  page_hit: number;
+  precision: number;
+  recall: number;
+  mrr: number;
+}
+
+export interface EvalMethodResult {
+  method: string;
+  items: EvalRetrievedItem[];
+  metrics: EvalMetrics;
+  elapsed_ms: number;
+  verdict?: string | null;
+  error?: string | null;
+}
+
+export interface EvalQuestionResult {
+  id: string;
+  question: string;
+  doc_id: string;
+  type: string;
+  expected_pages: number[];
+  per_method: Record<string, EvalMethodResult>;
+}
+
+export interface EvalAggRow {
+  page_hit: number;
+  precision: number;
+  recall: number;
+  mrr: number;
+  qa?: number | null;
+  avg_latency_ms: number;
+  n: number;
+}
+
+export interface EvalRunResponse {
+  k: number;
+  methods: string[];
+  results: EvalQuestionResult[];
+  aggregate: Record<string, EvalAggRow>;
+}
+
+export async function fetchGolden(): Promise<EvalGoldenItem[]> {
+  const res = await fetch(`${BASE}/eval/golden`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function runEval(params: {
+  questions: EvalQuestion[];
+  methods: string[];
+  k?: number;
+  judge?: boolean;
+}): Promise<EvalRunResponse> {
+  const res = await fetch(`${BASE}/eval/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      questions: params.questions,
+      methods: params.methods,
+      k: params.k ?? 5,
+      judge: params.judge ?? false,
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
 }

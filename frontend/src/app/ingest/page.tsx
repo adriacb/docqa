@@ -1,11 +1,22 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { uploadDocuments, uploadAudit, pollJob, type Job } from "@/lib/api";
+import { useLocalStorage } from "@/lib/storage";
 import { Upload, CheckCircle, XCircle, Loader2, Layers, Zap, ScanSearch, X } from "lucide-react";
 import { Page, PageHeader, Card, Button, ErrorBanner, cn } from "@/components/ui";
 
 type Mode = "audit" | "simple" | "structured";
+
+// Pasos nominales del pipeline de auditoría (orden), para estimar el % global.
+// Figuras/Estructura son opcionales y pueden no aparecer.
+const AUDIT_STEPS = ["Triaje", "Parseo", "Figuras", "Estructura", "Chunking", "Embeddings", "Indexado"];
+
+const ACTIVE_JOB_KEY = "docqa.activeIngestJob.v1";
+
+function isTerminal(s: Job["status"]): boolean {
+  return s === "done" || s === "failed";
+}
 
 export default function IngestPage() {
   const [files, setFiles] = useState<File[]>([]);
@@ -14,6 +25,10 @@ export default function IngestPage() {
   const [job, setJob] = useState<Job | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // job_id activo persistido → reanuda el polling tras recargar o navegar
+  const [activeJobId, setActiveJobId, hydrated] = useLocalStorage<string | null>(ACTIVE_JOB_KEY, null);
+  // evita relanzar el polling más de una vez por job
+  const pollingRef = useRef<string | null>(null);
 
   const addFiles = useCallback((newFiles: FileList | null) => {
     if (!newFiles) return;
@@ -24,6 +39,40 @@ export default function IngestPage() {
     });
   }, []);
 
+  const pollUntilDone = useCallback(
+    async (jobId: string) => {
+      if (pollingRef.current === jobId) return; // ya se está siguiendo
+      pollingRef.current = jobId;
+      setUploading(true);
+      try {
+        let j = await pollJob(jobId);
+        setJob({ ...j });
+        while (!isTerminal(j.status)) {
+          await new Promise((r) => setTimeout(r, 1500));
+          j = await pollJob(jobId);
+          setJob({ ...j });
+        }
+        setActiveJobId(null); // terminó → deja de reanudar
+      } catch (err) {
+        // El job ya no existe (p. ej. la API se reinició): limpia y avisa.
+        setActiveJobId(null);
+        setError(`No se pudo recuperar el trabajo en curso: ${String(err)}`);
+      } finally {
+        pollingRef.current = null;
+        setUploading(false);
+      }
+    },
+    [setActiveJobId]
+  );
+
+  // Al montar (tras hidratar localStorage): si quedó un job activo, reanúdalo.
+  useEffect(() => {
+    if (!hydrated || !activeJobId) return;
+    // reanuda el seguimiento de un job que quedó en curso; gestiona su propio estado
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    pollUntilDone(activeJobId);
+  }, [hydrated, activeJobId, pollUntilDone]);
+
   async function handleUpload() {
     if (!files.length) return;
     setUploading(true);
@@ -32,16 +81,11 @@ export default function IngestPage() {
     try {
       const created =
         mode === "audit" ? await uploadAudit(files) : await uploadDocuments(files, mode === "structured");
-      setJob(created);
-      let j = created;
-      while (j.status === "queued" || j.status === "running") {
-        await new Promise((r) => setTimeout(r, 1500));
-        j = await pollJob(j.job_id);
-        setJob({ ...j });
-      }
+      setActiveJobId(created.job_id); // persiste antes de seguir
+      setFiles([]); // ya están en el servidor; libera la lista
+      await pollUntilDone(created.job_id);
     } catch (err) {
       setError(String(err));
-    } finally {
       setUploading(false);
     }
   }
@@ -153,8 +197,36 @@ export default function IngestPage() {
               <Loader2 size={16} className="animate-spin text-accent" />
             )}
             <span className="capitalize text-fg">{job.status}</span>
+            {(() => {
+              const done = (job.steps ?? []).filter((s) => s.status === "done").length;
+              const running = job.status === "queued" || job.status === "running";
+              return (
+                <span className="text-faint text-xs">
+                  · {isDone ? `${done} pasos` : `paso ${Math.min(done + (running ? 1 : 0), AUDIT_STEPS.length)}/${AUDIT_STEPS.length}`}
+                </span>
+              );
+            })()}
             <span className="text-faint font-mono text-xs ml-auto">{job.job_id.slice(0, 8)}</span>
           </div>
+
+          {/* Progress bar (global) */}
+          {(() => {
+            const done = (job.steps ?? []).filter((s) => s.status === "done").length;
+            const running = job.status === "queued" || job.status === "running";
+            const pct = isDone ? 100 : isFailed ? 100 : Math.min(95, (done / AUDIT_STEPS.length) * 100);
+            return (
+              <div className="h-1.5 rounded-full bg-surface-3 overflow-hidden">
+                <div
+                  className={cn(
+                    "h-full rounded-full transition-all duration-500",
+                    isFailed ? "bg-danger" : isDone ? "bg-ok" : "bg-accent",
+                    running && "animate-pulse"
+                  )}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            );
+          })()}
 
           {/* Per-step progress */}
           {job.steps && job.steps.length > 0 && (

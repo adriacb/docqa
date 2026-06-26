@@ -198,3 +198,89 @@ class AuditAnswerResponse(BaseModel):
     answer: str
     sources: list[ChunkResultSchema] = Field(default_factory=list)
     timings: dict[str, float] = Field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ #
+# Evaluation (golden-set metrics over all retrieval methods)         #
+# ------------------------------------------------------------------ #
+
+class EvalGoldenItem(BaseModel):
+    id: str
+    type: str
+    doc_id: str
+    question: str
+    expected_pages: list[int] = Field(default_factory=list)
+    expected_answer: str = ""
+    notes: str | None = None
+    section: str | None = None
+
+
+class EvalQuestion(BaseModel):
+    id: str
+    doc_id: str
+    question: str
+    expected_pages: list[int] = Field(default_factory=list)
+    type: str = "semantic"
+    section: str | None = None
+    expected_answer: str = ""
+
+
+class EvalRunRequest(BaseModel):
+    questions: list[EvalQuestion] = Field(min_length=1, max_length=200)
+    methods: list[str] = Field(min_length=1)
+    k: int = Field(5, ge=1, le=30)
+    judge: bool = False
+
+
+class EvalRetrievedItem(BaseModel):
+    doc_id: str
+    filename: str
+    page: int
+    page_last: int | None = None
+    score: float
+    section_path: str = ""
+    text_snippet: str = ""
+    kind: str = "chunk"  # chunk | page | section
+    relevant: bool = False  # page ∈ expected_pages
+
+
+class EvalMetrics(BaseModel):
+    page_hit: float = 0.0
+    precision: float = 0.0
+    recall: float = 0.0
+    mrr: float = 0.0
+
+
+class EvalMethodResult(BaseModel):
+    method: str
+    items: list[EvalRetrievedItem] = Field(default_factory=list)
+    metrics: EvalMetrics = Field(default_factory=EvalMetrics)
+    elapsed_ms: float = 0.0
+    verdict: str | None = None  # correct | partial | incorrect (QA judge)
+    error: str | None = None
+
+
+class EvalQuestionResult(BaseModel):
+    id: str
+    question: str
+    doc_id: str
+    type: str
+    expected_pages: list[int] = Field(default_factory=list)
+    per_method: dict[str, EvalMethodResult] = Field(default_factory=dict)
+
+
+class EvalAggRow(BaseModel):
+    page_hit: float = 0.0
+    precision: float = 0.0
+    recall: float = 0.0
+    mrr: float = 0.0
+    qa: float | None = None
+    avg_latency_ms: float = 0.0
+    n: int = 0
+
+
+class EvalRunResponse(BaseModel):
+    k: int
+    methods: list[str]
+    results: list[EvalQuestionResult] = Field(default_factory=list)
+    aggregate: dict[str, EvalAggRow] = Field(default_factory=dict)

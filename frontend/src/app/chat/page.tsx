@@ -19,6 +19,9 @@ import {
   Layers,
   History,
   Trash2,
+  Square,
+  Copy,
+  Check,
 } from "lucide-react";
 import PageLightbox from "@/components/PageLightbox";
 import { ScorePill, cn } from "@/components/ui";
@@ -187,6 +190,32 @@ function ErrorBlock({ detail, traceback }: { detail: string; traceback?: string 
 }
 
 // ------------------------------------------------------------------ //
+// CopyButton                                                          //
+// ------------------------------------------------------------------ //
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        } catch {
+          /* clipboard no disponible */
+        }
+      }}
+      className="flex items-center gap-1 text-[11px] text-faint hover:text-fg transition-colors"
+      title="Copiar respuesta"
+    >
+      {copied ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
+      {copied ? "Copiado" : "Copiar"}
+    </button>
+  );
+}
+
+// ------------------------------------------------------------------ //
 // ToolCallTrace                                                        //
 // ------------------------------------------------------------------ //
 
@@ -334,12 +363,22 @@ export default function ChatPage() {
   const sessionIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true); // ¿el usuario está pegado abajo?
+  const abortRef = useRef<AbortController | null>(null);
 
   const { sessions, upsert, remove, newId } = useChatSessions();
 
+  // Auto-scroll solo si el usuario no ha subido a leer.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (stickRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
 
   // persist session whenever a message turn completes
   useEffect(() => {
@@ -370,32 +409,43 @@ export default function ChatPage() {
     if (!text || streaming) return;
     setInput("");
     setStreaming(true);
+    stickRef.current = true; // al enviar, vuelve a seguir el final
+    const controller = new AbortController();
+    abortRef.current = controller;
     setMessages((prev) => [
       ...prev,
       { role: "user", content: text, toolCalls: [], done: true },
       { role: "assistant", content: "", toolCalls: [], done: false },
     ]);
     try {
-      for await (const event of streamChat({
-        message: text,
-        history_json: historyJson,
-        use_reranker: useReranker,
-        k,
-      })) {
+      for await (const event of streamChat(
+        { message: text, history_json: historyJson, use_reranker: useReranker, k },
+        controller.signal
+      )) {
         handleEvent(event);
       }
     } catch (err) {
+      const aborted = controller.signal.aborted;
       setMessages((prev) => {
         const msgs = [...prev];
-        msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], content: `⚠️ ${String(err)}`, done: true };
+        const last = msgs[msgs.length - 1];
+        msgs[msgs.length - 1] = {
+          ...last,
+          content: aborted ? last.content : `⚠️ ${String(err)}`,
+          done: true,
+        };
         return msgs;
       });
     } finally {
+      abortRef.current = null;
       setStreaming(false);
       inputRef.current?.focus();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input, streaming, historyJson, useReranker, k]);
+
+  const stopStreaming = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
 
   function handleEvent(event: ChatSSEEvent) {
     if (event.type === "text") {
@@ -547,7 +597,7 @@ export default function ChatPage() {
         )}
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto space-y-5 pr-2 min-h-0">
+        <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto space-y-5 pr-2 min-h-0">
           {messages.length === 0 && (
             <div className="flex flex-col items-center justify-center h-full text-faint space-y-3">
               <Search size={40} className="opacity-25" />
@@ -595,8 +645,13 @@ export default function ChatPage() {
                       <div className="mt-2 bg-surface border border-line text-fg rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed">
                         {msg.content ? <MdContent content={msg.content} /> : <span className="text-faint italic">Pensando…</span>}
                         {!msg.done && <span className="inline-block w-1.5 h-4 bg-accent ml-0.5 animate-pulse rounded-sm align-middle" />}
-                        {msg.done && msg.total_s !== undefined && (
-                          <p className="mt-2 text-[11px] text-faint text-right">{msg.total_s}s</p>
+                        {msg.done && msg.content && (
+                          <div className="mt-2 flex items-center justify-between gap-2 border-t border-line/60 pt-2">
+                            <CopyButton text={msg.content} />
+                            {msg.total_s !== undefined && (
+                              <span className="text-[11px] text-faint">{msg.total_s}s</span>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -628,13 +683,23 @@ export default function ChatPage() {
               className="flex-1 bg-transparent resize-none text-sm text-fg placeholder-faint focus:outline-none px-2 py-1.5 max-h-32"
               style={{ fieldSizing: "content" } as React.CSSProperties}
             />
-            <button
-              onClick={sendMessage}
-              disabled={!input.trim() || streaming}
-              className="flex-shrink-0 bg-accent hover:bg-accent-hi disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl px-3 py-2 transition-colors self-end"
-            >
-              <Send size={16} />
-            </button>
+            {streaming ? (
+              <button
+                onClick={stopStreaming}
+                className="flex-shrink-0 bg-danger/15 hover:bg-danger/25 border border-danger/30 text-danger rounded-xl px-3 py-2 transition-colors self-end"
+                title="Detener generación"
+              >
+                <Square size={16} className="fill-current" />
+              </button>
+            ) : (
+              <button
+                onClick={sendMessage}
+                disabled={!input.trim()}
+                className="flex-shrink-0 bg-accent hover:bg-accent-hi disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl px-3 py-2 transition-colors self-end"
+              >
+                <Send size={16} />
+              </button>
+            )}
           </div>
           <p className="text-xs text-faint mt-1 text-center">El agente puede buscar múltiples veces si lo necesita</p>
         </div>

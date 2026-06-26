@@ -32,6 +32,7 @@ from docqa.api.jobs import JobStore
 from docqa.api.routes.audit import router as audit_router
 from docqa.api.routes.chat import router as chat_router
 from docqa.api.routes.documents import router as documents_router
+from docqa.api.routes.eval import router as eval_router
 from docqa.api.routes.experiments import router as experiments_router
 from docqa.api.routes.search import router as search_router
 from docqa.api.routes.stats import router as stats_router
@@ -106,6 +107,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     chunk_store.ensure_table()
     text_embedder = Qwen3TextEmbedder()  # lazy: loads VRAM on first use
     answerer = AnthropicAnswerer() if settings.anthropic_api_key else None
+    app.state.answerer = answerer  # shared by /eval QA judge
     app.state.chunk_store = chunk_store
     app.state.text_embedder = text_embedder
     # Cascade: native pages → PyMuPDF, scanned pages → VLM backbone (config-selected).
@@ -166,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(experiments_router)
     app.include_router(stats_router)
     app.include_router(audit_router)
+    app.include_router(eval_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["meta"])
     async def health() -> HealthResponse:

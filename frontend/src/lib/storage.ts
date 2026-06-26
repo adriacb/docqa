@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { ExperimentConfig, ExperimentRunResult } from "./api";
+import type { ExperimentConfig, ExperimentRunResult, EvalQuestion, EvalRunResponse } from "./api";
 
 // ------------------------------------------------------------------ //
 // Generic localStorage-backed state                                   //
@@ -84,6 +84,45 @@ export function useDatasets() {
 }
 
 // ------------------------------------------------------------------ //
+// Eval datasets — labelled questions (with ground truth)              //
+// ------------------------------------------------------------------ //
+
+export interface EvalDataset {
+  id: string;
+  name: string;
+  items: EvalQuestion[];
+  createdAt: number;
+}
+
+const EVAL_DATASETS_KEY = "docqa.evalDatasets.v1";
+
+export function useEvalDatasets() {
+  const [datasets, setDatasets, hydrated] = useLocalStorage<EvalDataset[]>(EVAL_DATASETS_KEY, []);
+
+  const create = useCallback(
+    (name: string, items: EvalQuestion[] = []) => {
+      const ds: EvalDataset = { id: uid(), name, items, createdAt: Date.now() };
+      setDatasets((prev) => [ds, ...prev]);
+      return ds;
+    },
+    [setDatasets]
+  );
+
+  const update = useCallback(
+    (id: string, patch: Partial<EvalDataset>) =>
+      setDatasets((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d))),
+    [setDatasets]
+  );
+
+  const remove = useCallback(
+    (id: string) => setDatasets((prev) => prev.filter((d) => d.id !== id)),
+    [setDatasets]
+  );
+
+  return { datasets, hydrated, create, update, remove };
+}
+
+// ------------------------------------------------------------------ //
 // Benchmark runs — saved experiment results                           //
 // ------------------------------------------------------------------ //
 
@@ -107,6 +146,40 @@ export function useBenchmarkRuns() {
     (run: Omit<SavedBenchmarkRun, "id" | "createdAt">) => {
       const full: SavedBenchmarkRun = { ...run, id: uid(), createdAt: Date.now() };
       setRuns((prev) => [full, ...prev].slice(0, 50));
+      return full;
+    },
+    [setRuns]
+  );
+
+  const remove = useCallback(
+    (id: string) => setRuns((prev) => prev.filter((r) => r.id !== id)),
+    [setRuns]
+  );
+
+  return { runs, hydrated, save, remove };
+}
+
+// ------------------------------------------------------------------ //
+// Eval runs — saved golden-set evaluations                            //
+// ------------------------------------------------------------------ //
+
+export interface SavedEvalRun {
+  id: string;
+  name: string;
+  createdAt: number;
+  datasetName: string;
+  response: EvalRunResponse;
+}
+
+const EVAL_RUNS_KEY = "docqa.evalRuns.v1";
+
+export function useEvalRuns() {
+  const [runs, setRuns, hydrated] = useLocalStorage<SavedEvalRun[]>(EVAL_RUNS_KEY, []);
+
+  const save = useCallback(
+    (run: Omit<SavedEvalRun, "id" | "createdAt">) => {
+      const full: SavedEvalRun = { ...run, id: uid(), createdAt: Date.now() };
+      setRuns((prev) => [full, ...prev].slice(0, 30));
       return full;
     },
     [setRuns]

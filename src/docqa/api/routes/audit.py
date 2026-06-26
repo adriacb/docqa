@@ -214,6 +214,15 @@ async def list_audit_documents(request: Request) -> list[AuditDocumentSchema]:
     return [AuditDocumentSchema(**d) for d in docs]
 
 
+@router.get(
+    "/documents/{doc_id}/sections",
+    response_model=list[str],
+    summary="Rutas de sección (jerarquía) de un documento",
+)
+async def list_audit_sections(doc_id: str, request: Request) -> list[str]:
+    return request.app.state.chunk_store.get_unique_sections(doc_id)
+
+
 @router.delete("/{doc_id}", response_model=DeleteResponse, summary="Eliminar chunks de un documento")
 async def delete_audit_document(doc_id: str, request: Request) -> DeleteResponse:
     await request.app.state.audit_ingest.delete_document(doc_id)
