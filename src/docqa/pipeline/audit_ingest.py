@@ -14,8 +14,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Protocol
 
 from loguru import logger
+
+
+class Progress(Protocol):
+    """Duck-typed per-step progress sink (e.g. api.progress.ProgressTracker)."""
+
+    def start(self, name: str, detail: str | None = None) -> None: ...
+    def done(self, name: str, detail: str | None = None) -> None: ...
 
 from docqa.config import settings
 from docqa.kernel.contracts import (
@@ -77,8 +85,9 @@ class AuditIngestPipeline:
     async def execute_many(
         self,
         pdf_paths: list[tuple[str | Path, str | None]],
+        progress: "Progress | None" = None,
     ) -> IngestResult:
-        return await asyncio.to_thread(self._execute_many_sync, pdf_paths)
+        return await asyncio.to_thread(self._execute_many_sync, pdf_paths, progress)
 
     async def delete_document(self, doc_id: str) -> None:
         await asyncio.to_thread(self._store.delete_by_doc_id, doc_id)
@@ -90,6 +99,7 @@ class AuditIngestPipeline:
     def _execute_many_sync(
         self,
         pdf_paths: list[tuple[str | Path, str | None]],
+        progress: "Progress | None" = None,
     ) -> IngestResult:
         result = IngestResult()
         t0 = time.monotonic()
@@ -102,7 +112,8 @@ class AuditIngestPipeline:
                     effective_doc_id = doc_id or path.stem
                     try:
                         n = self._ingest_one(
-                            str(path), path.name, effective_doc_id, load_model=False
+                            str(path), path.name, effective_doc_id, load_model=False,
+                            progress=progress,
                         )
                         result.files.append(
                             FileIngestResult(
@@ -134,9 +145,22 @@ class AuditIngestPipeline:
         doc_id: str,
         *,
         load_model: bool = True,
+        progress: "Progress | None" = None,
     ) -> int:
+        def _start(name: str, detail: str | None = None) -> None:
+            if progress is not None:
+                progress.start(name, detail)
+
+        def _done(name: str, detail: str | None = None) -> None:
+            if progress is not None:
+                progress.done(name, detail)
+
         self._store.ensure_table()
+
+        _start("Triaje")
         triage = self._triager.triage(file_path)
+        scanned = sum(1 for t in triage if t.is_scanned)
+        _done("Triaje", f"{len(triage)} págs · {scanned} escaneadas")
 
         def _parse(page_num: int, is_scanned: bool) -> list[ParsedElement]:
             page_elements = self._parser.parse_page(file_path, page_num, is_scanned=is_scanned)
@@ -146,6 +170,7 @@ class AuditIngestPipeline:
 
         # Parse pages concurrently (bounded), then concatenate in page order so
         # reading order across the document is preserved.
+        _start("Parseo", f"{len(triage)} págs")
         workers = max(1, min(self._parse_concurrency, len(triage)))
         per_page: list[list[ParsedElement]] = [[] for _ in triage]
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -158,15 +183,27 @@ class AuditIngestPipeline:
 
         elements: list[ParsedElement] = [el for page in per_page for el in page]
         elements = strip_boilerplate(elements)
-        self._describe_figures(elements, file_path)
-        self._apply_structure(elements, filename)
+        _done("Parseo", f"{len(elements)} elementos")
 
+        if self._describer is not None:
+            _start("Figuras")
+            self._describe_figures(elements, file_path)
+            _done("Figuras")
+
+        _start("Estructura")
+        self._apply_structure(elements, filename)
+        n_sec = len({e.section_path for e in elements if e.section_path})
+        _done("Estructura", f"{n_sec} secciones" if n_sec else "flat")
+
+        _start("Chunking")
         chunks = self._chunker.chunk(elements, filename=filename)
         chunks = [c for c in chunks if c.text]  # Phase 0: skip empty/figure-only chunks
+        _done("Chunking", f"{len(chunks)} chunks")
         if not chunks:
             logger.warning("{}: 0 chunks con texto (¿escaneado? requiere Fase 1 OCR).", filename)
             return 0
 
+        _start("Embeddings", f"{len(chunks)} chunks")
         if load_model:
             self._embedder.load_model()
         try:
@@ -174,8 +211,11 @@ class AuditIngestPipeline:
         finally:
             if load_model:
                 self._embedder.unload_model()
+        _done("Embeddings")
 
+        _start("Indexado")
         self._store.upsert(chunks, embeddings)
+        _done("Indexado", f"{len(chunks)} chunks")
         logger.info("{}: {} chunks indexados.", filename, len(chunks))
         return len(chunks)
 

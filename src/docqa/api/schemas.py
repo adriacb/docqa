@@ -50,6 +50,13 @@ class IngestResultSchema(BaseModel):
     has_errors: bool
 
 
+class IngestStepSchema(BaseModel):
+    name: str
+    status: str  # "running" | "done"
+    elapsed_s: float = 0.0
+    detail: str | None = None
+
+
 class JobStatusResponse(BaseModel):
     job_id: str
     status: JobStatus
@@ -57,6 +64,7 @@ class JobStatusResponse(BaseModel):
     finished_at: datetime | None = None
     result: IngestResultSchema | None = None
     error: str | None = None
+    steps: list[IngestStepSchema] = Field(default_factory=list)
 
 
 # ------------------------------------------------------------------ #

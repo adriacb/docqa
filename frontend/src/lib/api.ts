@@ -23,6 +23,13 @@ export interface Document {
   page_count: number;
 }
 
+export interface IngestStep {
+  name: string;
+  status: "running" | "done";
+  elapsed_s: number;
+  detail?: string | null;
+}
+
 export interface Job {
   job_id: string;
   status: "queued" | "running" | "done" | "failed";
@@ -35,6 +42,7 @@ export interface Job {
     has_errors: boolean;
   };
   error?: string;
+  steps?: IngestStep[];
 }
 
 export async function search(params: SearchParams): Promise<SearchResult[]> {

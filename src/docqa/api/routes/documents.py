@@ -308,6 +308,7 @@ async def get_job_status(job_id: str, job_store: JobStoreDep) -> JobStatusRespon
         finished_at=job.finished_at,
         result=job.result,
         error=job.error,
+        steps=job.progress.snapshot() if job.progress else [],
     )
 
 

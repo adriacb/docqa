@@ -156,6 +156,28 @@ export default function IngestPage() {
             <span className="text-faint font-mono text-xs ml-auto">{job.job_id.slice(0, 8)}</span>
           </div>
 
+          {/* Per-step progress */}
+          {job.steps && job.steps.length > 0 && (
+            <div className="space-y-1.5">
+              {job.steps.map((s, i) => (
+                <div key={i} className="flex items-center gap-2 text-xs">
+                  {s.status === "done" ? (
+                    <CheckCircle size={13} className="text-ok flex-shrink-0" />
+                  ) : (
+                    <Loader2 size={13} className="animate-spin text-accent flex-shrink-0" />
+                  )}
+                  <span className={cn("w-24 flex-shrink-0", s.status === "done" ? "text-muted" : "text-fg")}>
+                    {s.name}
+                  </span>
+                  {s.detail && <span className="text-faint truncate flex-1">{s.detail}</span>}
+                  {s.status === "done" && (
+                    <span className="text-faint font-mono ml-auto flex-shrink-0">{s.elapsed_s.toFixed(1)}s</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {job.result && (
             <div className="text-xs space-y-1">
               <p className="text-muted">

@@ -77,9 +77,13 @@ async def _run_ingest(
     pipeline: AuditIngestPipeline,
     pdf_paths: list[tuple[str, str | None]],
 ) -> None:
+    from docqa.api.progress import ProgressTracker
+
+    tracker = ProgressTracker()
+    await job_store.attach_progress(job_id, tracker)
     await job_store.set_running(job_id)
     try:
-        result = await pipeline.execute_many(pdf_paths)
+        result = await pipeline.execute_many(pdf_paths, progress=tracker)
         await job_store.set_done(job_id, _to_ingest_schema(result))
     except Exception as exc:  # noqa: BLE001
         await job_store.set_failed(job_id, str(exc))
