@@ -129,6 +129,48 @@ export async function fetchChatSkills(): Promise<ChatSkill[]> {
   return res.json();
 }
 
+// ------------------------------------------------------------------ //
+// Chat session persistence (durable history incl. tool-call traces)   //
+// ------------------------------------------------------------------ //
+
+export interface ChatSessionMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatSessionFull extends ChatSessionMeta {
+  historyJson?: string;
+  transcript: unknown[]; // full Message[] (incl. toolCalls); shape owned by chat UI
+}
+
+export async function listChatSessions(): Promise<ChatSessionMeta[]> {
+  const res = await fetch(`${BASE}/chat/sessions`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function getChatSession(id: string): Promise<ChatSessionFull> {
+  const res = await fetch(`${BASE}/chat/sessions/${encodeURIComponent(id)}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function putChatSession(session: ChatSessionFull): Promise<void> {
+  const res = await fetch(`${BASE}/chat/sessions/${encodeURIComponent(session.id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(session),
+  });
+  if (!res.ok) throw new Error(await res.text());
+}
+
+export async function deleteChatSession(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/chat/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await res.text());
+}
+
 export async function* streamChat(
   params: ChatParams,
   signal?: AbortSignal

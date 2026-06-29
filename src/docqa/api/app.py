@@ -29,6 +29,7 @@ from docqa.adapters.stores.pgvector_chunks import PgVectorChunkStore
 from docqa.adapters.structure.hierarchy import LineageHierarchyBuilder
 from docqa.adapters.structure.llm_outline import LlmOutlineExtractor
 from docqa.api.jobs import JobStore
+from docqa.api.sessions import build_session_store
 from docqa.api.routes.audit import router as audit_router
 from docqa.api.routes.chat import router as chat_router
 from docqa.api.routes.documents import router as documents_router
@@ -99,6 +100,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store=store,
     )
     app.state.job_store = JobStore()
+    app.state.chat_sessions = build_session_store(settings)
     app.state.model_name = settings.model_name
     app.state.docs_path = Path(settings.docs_path)
 

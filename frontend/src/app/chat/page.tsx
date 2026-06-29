@@ -1,8 +1,18 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { streamChat, fetchChatSkills, pageImageUrl, type ChatSSEEvent, type ChatSkill } from "@/lib/api";
-import { useChatSessions, type SavedChatSession } from "@/lib/storage";
+import {
+  streamChat,
+  fetchChatSkills,
+  pageImageUrl,
+  listChatSessions,
+  getChatSession,
+  putChatSession,
+  deleteChatSession,
+  type ChatSSEEvent,
+  type ChatSkill,
+  type ChatSessionMeta,
+} from "@/lib/api";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -72,6 +82,10 @@ interface PinnedPage {
 // ------------------------------------------------------------------ //
 // Helpers                                                             //
 // ------------------------------------------------------------------ //
+
+function uid(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
 
 function parseResults(raw: string): ParsedResult[] {
   const blocks = raw.split(/\n---\n/);
@@ -277,9 +291,9 @@ function ToolCallTrace({ tc, onPin }: { tc: ToolCall; onPin: (r: ParsedResult, q
         <div className="border-t border-line">
           {tc.results && tc.results.length > 0 ? (
             <ul className="divide-y divide-line/50">
-              {tc.results.map((r) => (
+              {tc.results.map((r, ri) => (
                 <li
-                  key={`${r.docId}-${r.pageNum}`}
+                  key={`${r.docId}-${r.pageNum}-${ri}`}
                   className="flex flex-col gap-1 px-3 py-2 hover:bg-surface-3 transition-colors group"
                 >
                   <div className="flex items-center gap-2.5">
@@ -382,13 +396,21 @@ export default function ChatPage() {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
+  const createdAtRef = useRef<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true); // ¿el usuario está pegado abajo?
   const abortRef = useRef<AbortController | null>(null);
 
-  const { sessions, upsert, remove, newId } = useChatSessions();
+  const [sessions, setSessions] = useState<ChatSessionMeta[]>([]);
+
+  // Load the saved-conversation index from the server (durable, with traces).
+  useEffect(() => {
+    listChatSessions()
+      .then(setSessions)
+      .catch(() => {});
+  }, []);
 
   // Auto-scroll solo si el usuario no ha subido a leer.
   useEffect(() => {
@@ -419,22 +441,22 @@ export default function ChatPage() {
     });
   }, []);
 
-  // persist session whenever a message turn completes
+  // persist session (full transcript incl. tool-call traces) on each completed turn
   useEffect(() => {
     if (!messages.length) return;
-    const lastDone = messages[messages.length - 1]?.done;
-    if (!lastDone) return;
-    if (!sessionIdRef.current) sessionIdRef.current = newId();
+    if (!messages[messages.length - 1]?.done) return;
+    if (!sessionIdRef.current) sessionIdRef.current = uid();
+    if (createdAtRef.current == null) createdAtRef.current = Date.now();
+    const id = sessionIdRef.current;
     const firstUser = messages.find((m) => m.role === "user");
-    const session: SavedChatSession = {
-      id: sessionIdRef.current,
+    const meta: ChatSessionMeta = {
+      id,
       title: firstUser?.content.slice(0, 60) || "Conversación",
-      createdAt: Date.now(),
+      createdAt: createdAtRef.current,
       updatedAt: Date.now(),
-      historyJson,
-      transcript: messages.map((m) => ({ role: m.role, content: m.content })),
     };
-    upsert(session);
+    putChatSession({ ...meta, historyJson, transcript: messages }).catch(() => {});
+    setSessions((prev) => [meta, ...prev.filter((s) => s.id !== id)]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages]);
 
@@ -558,16 +580,32 @@ export default function ChatPage() {
     setInput("");
     setPinned(null);
     sessionIdRef.current = null;
+    createdAtRef.current = null;
     inputRef.current?.focus();
   }
 
-  function loadSession(s: SavedChatSession) {
-    setMessages(
-      s.transcript.map((t) => ({ role: t.role, content: t.content, toolCalls: [], done: true }))
-    );
-    setHistoryJson(s.historyJson);
-    sessionIdRef.current = s.id;
-    setShowHistory(false);
+  async function loadSession(meta: ChatSessionMeta) {
+    try {
+      const full = await getChatSession(meta.id);
+      // transcript is the full Message[] we persisted (incl. tool-call traces)
+      setMessages(full.transcript as Message[]);
+      setHistoryJson(full.historyJson);
+      sessionIdRef.current = full.id;
+      createdAtRef.current = full.createdAt;
+      setShowHistory(false);
+    } catch {
+      /* sesión no disponible */
+    }
+  }
+
+  async function removeSession(id: string) {
+    try {
+      await deleteChatSession(id);
+    } catch {
+      /* ignore */
+    }
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    if (sessionIdRef.current === id) newChat();
   }
 
   return (
@@ -639,7 +677,7 @@ export default function ChatPage() {
                     <p className="text-[10px] text-faint">{new Date(s.updatedAt).toLocaleString()}</p>
                   </button>
                   <button
-                    onClick={() => remove(s.id)}
+                    onClick={() => removeSession(s.id)}
                     className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 transition"
                   >
                     <Trash2 size={12} />

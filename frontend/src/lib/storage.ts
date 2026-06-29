@@ -193,41 +193,6 @@ export function useEvalRuns() {
   return { runs, hydrated, save, remove };
 }
 
-// ------------------------------------------------------------------ //
-// Chat sessions                                                       //
-// ------------------------------------------------------------------ //
-
-export interface SavedChatSession {
-  id: string;
-  title: string;
-  createdAt: number;
-  updatedAt: number;
-  historyJson?: string;
-  // lightweight transcript for preview/restore
-  transcript: { role: "user" | "assistant"; content: string }[];
-}
-
-const SESSIONS_KEY = "docqa.chatSessions.v1";
-
-export function useChatSessions() {
-  const [sessions, setSessions, hydrated] = useLocalStorage<SavedChatSession[]>(SESSIONS_KEY, []);
-
-  const upsert = useCallback(
-    (session: SavedChatSession) =>
-      setSessions((prev) => {
-        const idx = prev.findIndex((s) => s.id === session.id);
-        if (idx === -1) return [session, ...prev].slice(0, 50);
-        const next = [...prev];
-        next[idx] = session;
-        return next;
-      }),
-    [setSessions]
-  );
-
-  const remove = useCallback(
-    (id: string) => setSessions((prev) => prev.filter((s) => s.id !== id)),
-    [setSessions]
-  );
-
-  return { sessions, hydrated, upsert, remove, newId: uid };
-}
+// Chat sessions are now persisted server-side (durable, with tool-call
+// traces) via the /chat/sessions API — see lib/api.ts. The old localStorage
+// hook was removed.

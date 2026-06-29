@@ -81,5 +81,21 @@ class Settings:
         default_factory=lambda: os.getenv("CHUNK_RERANKER_MODEL", "Qwen/Qwen3-Reranker-0.6B")
     )
 
+    # --- Chat session persistence ---
+    # Backend for durable chat history (incl. tool-call traces): "json" (dev,
+    # a file on disk) | "redis" (prod). Falls back to json if redis unset.
+    chat_session_store: str = field(
+        default_factory=lambda: os.getenv("CHAT_SESSION_STORE", "json")
+    )
+    chat_sessions_path: str = field(
+        default_factory=lambda: os.getenv("CHAT_SESSIONS_PATH", "./data/chat_sessions.json")
+    )
+    redis_url: str = field(
+        default_factory=lambda: os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    )
+    redis_session_prefix: str = field(
+        default_factory=lambda: os.getenv("REDIS_SESSION_PREFIX", "docqa:chat:")
+    )
+
 
 settings = Settings()

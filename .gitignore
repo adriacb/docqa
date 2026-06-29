@@ -28,3 +28,6 @@ docs/
 
 # Python version pin (local)
 .python-version
+
+# Chat session persistence (dev JSON store)
+/data/

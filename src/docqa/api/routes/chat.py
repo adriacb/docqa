@@ -345,3 +345,47 @@ async def list_skills() -> list[dict]:
         {"id": s.id, "label": s.label, "description": s.description, "default_on": s.default_on}
         for s in chat_skills.SKILLS.values()
     ]
+
+
+# ------------------------------------------------------------------ #
+# Chat session persistence (durable history incl. tool-call traces)   #
+# ------------------------------------------------------------------ #
+
+class ChatSessionBody(BaseModel):
+    id: str
+    title: str = "Conversación"
+    createdAt: int | None = None
+    updatedAt: int | None = None
+    historyJson: str = ""
+    transcript: list[Any] = []  # opaque: owned by the client (incl. toolCalls)
+
+
+@router.get("/sessions", summary="Lista de conversaciones guardadas (metadatos)")
+async def list_sessions(request: Request) -> list[dict]:
+    return request.app.state.chat_sessions.list_meta()
+
+
+@router.get("/sessions/{session_id}", summary="Conversación completa (con trazas)")
+async def get_session(session_id: str, request: Request) -> dict:
+    s = request.app.state.chat_sessions.get(session_id)
+    if s is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Conversación no encontrada.")
+    return s
+
+
+@router.put("/sessions/{session_id}", summary="Guardar/actualizar una conversación")
+async def put_session(session_id: str, body: ChatSessionBody, request: Request) -> dict:
+    if body.id != session_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail="El id del cuerpo no coincide con la ruta.")
+    request.app.state.chat_sessions.upsert(body.model_dump())
+    return {"id": session_id, "saved": True}
+
+
+@router.delete("/sessions/{session_id}", summary="Eliminar una conversación")
+async def delete_session(session_id: str, request: Request) -> dict:
+    request.app.state.chat_sessions.delete(session_id)
+    return {"id": session_id, "deleted": True}
